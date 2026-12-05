@@ -5,3 +5,4 @@
 - Do not create workarounds for situations we control
 - Discuss often and early. Details count. Don't assume but check. Assumptions are the mother of all screw ups.
 - Do not squash merge PRs in this repository; use standard merge commits
+- No complex code in return statements; compute the result into a variable first and then return it for easier debugging

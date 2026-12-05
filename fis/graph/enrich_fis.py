@@ -633,11 +633,12 @@ _KM_TOLERANCE = 1e-6
 def _load_harbour_overrides() -> dict[str, dict]:
     """Return manual harbour overrides keyed by harbour_id from schema.toml."""
     overrides = utils.load_schema().get("harbours", {}).get("overrides", [])
-    return {
+    overrides_by_id = {
         stringify_id(entry["harbour_id"]): entry
         for entry in overrides
         if entry.get("harbour_id") is not None
     }
+    return overrides_by_id
 
 
 def _km_range_for_row(row) -> tuple[float, float] | None:

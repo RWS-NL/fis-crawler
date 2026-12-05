@@ -471,9 +471,11 @@ class GraphValidator:
                 )
         if not fairway_ranges:
             return False
-        return not any(
+        in_any_range = any(
             lo - 1e-6 <= float(rkm) <= hi + 1e-6 for lo, hi in fairway_ranges
         )
+        is_outside = not in_any_range
+        return is_outside
 
     def check_edge_keys(self) -> Dict[str, Any]:
         """Check that every non-harbour edge has an edge key (fis_id or code)."""
