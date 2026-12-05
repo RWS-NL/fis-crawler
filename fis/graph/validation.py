@@ -458,10 +458,18 @@ class GraphValidator:
         rkm = h_data.get("route_km_begin")
         if rkm is None:
             return False
+        harbour_route_id = h_data.get("route_id")
         fairway_ranges = []
         for nb in self.graph.neighbors(conn_node):
             ed = self.graph[conn_node][nb]
             if ed.get("segment_type") == "harbour_access":
+                continue
+            edge_route_id = ed.get("route_id", ed.get("RouteId"))
+            if (
+                harbour_route_id
+                and edge_route_id is not None
+                and str(edge_route_id) != str(harbour_route_id)
+            ):
                 continue
             kb = ed.get("route_km_begin", ed.get("RouteKmBegin"))
             ke = ed.get("route_km_end", ed.get("RouteKmEnd"))
