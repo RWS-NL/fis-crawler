@@ -377,5 +377,17 @@ BESEA = "FIS_59276122"      # Belgian coast / North Sea approach (Westerschelde 
 "Irenesluis" = "47304"
 "Irenesluizen" = "47304"
 
+# =============================================================================
+# Harbour Integration Overrides
+# =============================================================================
+# Manual overrides for known upstream FIS vinharbour errors.
+# Format: [[harbours.overrides]]
+
+[[harbours.overrides]]
+harbour_id = "50753"
+lon = 4.267631
+lat = 52.101243
+reason = "KNRM Scheveningen station lies ~340 m further into the harbour; section 19119516 (56 m) km range 0.000-0.056 does not match 0.600"
+
 
 

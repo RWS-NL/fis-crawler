@@ -52,3 +52,20 @@ def test_connection_that_cuts_fairway_fails():
         "harbour_1_connection"
     ]
     assert [h["node"] for h in result["unreachable"]] == ["harbour_1"]
+
+
+def test_harbour_km_out_of_range_reported_without_failing():
+    G = _fairway_with_harbour(settings.HARBOUR_MIN_ACCESS_LENGTH_M)
+    G.edges["a", "harbour_1_connection"]["route_km_begin"] = 0.0
+    G.edges["a", "harbour_1_connection"]["route_km_end"] = 1.0
+    G.edges["harbour_1_connection", "b"]["route_km_begin"] = 1.0
+    G.edges["harbour_1_connection", "b"]["route_km_end"] = 2.0
+    G.nodes["harbour_1"]["route_km_begin"] = 5.0
+    G.nodes["harbour_1"]["section_id"] = "1"
+    G.nodes["harbour_1"]["resolution_method"] = "section_id"
+
+    result = GraphValidator(G).check_harbours()
+    assert result["status"] == "PASS"
+    assert len(result["km_out_of_range"]) == 1
+    assert result["km_out_of_range"][0]["node"] == "harbour_1"
+    assert result["resolution_methods"] == {"section_id": 1}

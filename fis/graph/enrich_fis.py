@@ -627,6 +627,304 @@ def _splice_harbour_cuts(
         graph.add_edge(su, sv, **attrs)
 
 
+_KM_TOLERANCE = 1e-6
+
+
+def _load_harbour_overrides() -> dict[str, dict]:
+    """Return manual harbour overrides keyed by harbour_id from schema.toml."""
+    overrides = utils.load_schema().get("harbours", {}).get("overrides", [])
+    return {
+        stringify_id(entry["harbour_id"]): entry
+        for entry in overrides
+        if entry.get("harbour_id") is not None
+    }
+
+
+def _km_range_for_row(row) -> tuple[float, float] | None:
+    """Return sorted (km_min, km_max) for a section row, or None if unavailable."""
+    b = row.get("route_km_begin", row.get("RouteKmBegin"))
+    e = row.get("route_km_end", row.get("RouteKmEnd"))
+    if b is None or e is None or pd.isna(b) or pd.isna(e):
+        return None
+    fb, fe = float(b), float(e)
+    return (min(fb, fe), max(fb, fe))
+
+
+def _resolve_edge_key(
+    sec_id: str,
+    edge_by_sec_id: dict[str, tuple],
+    sec_by_id: dict,
+    graph: nx.Graph,
+) -> tuple | None:
+    """Resolve a section ID to its sorted (u, v) edge key in graph."""
+    edge_key = edge_by_sec_id.get(sec_id)
+    if edge_key is not None or not sec_by_id:
+        return edge_key
+
+    sec = sec_by_id.get(sec_id)
+    if sec is None:
+        return None
+    sj = sec.get("start_junction_id", sec.get("StartJunctionId"))
+    ej = sec.get("end_junction_id", sec.get("EndJunctionId"))
+    if sj is None or ej is None:
+        return None
+
+    cand_u = _find_graph_node(graph, sj)
+    cand_v = _find_graph_node(graph, ej)
+    if cand_u is not None and cand_v is not None and graph.has_edge(cand_u, cand_v):
+        return tuple(sorted([cand_u, cand_v]))
+    return None
+
+
+def _find_graph_node(graph: nx.Graph, raw_node_id) -> object | None:
+    """Find a node in graph matching raw_node_id as raw, string, or int."""
+    for cand in (
+        raw_node_id,
+        stringify_id(raw_node_id),
+        int(raw_node_id) if str(raw_node_id).isdigit() else None,
+    ):
+        if cand is not None and graph.has_node(cand):
+            return cand
+    return None
+
+
+def _build_sections_by_route(
+    sections: Optional[gpd.GeoDataFrame],
+) -> dict[str, list[tuple[str, float, float]]]:
+    """Group (section_id, km_min, km_max) tuples by normalized route_id."""
+    by_route: dict[str, list[tuple[str, float, float]]] = defaultdict(list)
+    if sections is None:
+        return by_route
+    for _, r in sections.iterrows():
+        sid = r.get("id", r.get("Id"))
+        rid = stringify_id(r.get("route_id", r.get("RouteId")))
+        km_range = _km_range_for_row(r)
+        if sid is None or not rid or km_range is None:
+            continue
+        by_route[rid].append((stringify_id(sid), km_range[0], km_range[1]))
+    return by_route
+
+
+def _edge_distance_and_endpoint(
+    edge_key: tuple,
+    h_rd: Point,
+    graph: nx.Graph,
+    project_to_rd,
+) -> tuple[float, bool] | None:
+    """Return (distance_m, projects_onto_endpoint) in RD New for a graph edge."""
+    line_4326 = graph[edge_key[0]][edge_key[1]].get("geometry")
+    if line_4326 is None or line_4326.geom_type != "LineString":
+        return None
+    line_rd = transform(project_to_rd, line_4326)
+    dist = float(h_rd.distance(line_rd))
+    proj = float(line_rd.project(h_rd))
+    at_endpoint = (
+        proj < settings.HARBOUR_JUNCTION_SNAP_M
+        or proj > line_rd.length - settings.HARBOUR_JUNCTION_SNAP_M
+    )
+    return dist, at_endpoint
+
+
+def _find_closer_km_section(
+    route_id: str,
+    route_km: float,
+    orig_dist: float,
+    h_rd: Point,
+    sections_by_route: dict[str, list[tuple[str, float, float]]],
+    edge_by_sec_id: dict[str, tuple],
+    sec_by_id: dict,
+    graph: nx.Graph,
+    project_to_rd,
+) -> tuple[str, tuple, float] | None:
+    """Return (section_id, edge_key, dist_m) for the closest km-matching section if closer."""
+    best: tuple[str, tuple, float] | None = None
+    for cand_sid, km_min, km_max in sections_by_route.get(route_id, ()):
+        if not (km_min - _KM_TOLERANCE <= route_km <= km_max + _KM_TOLERANCE):
+            continue
+        cand_key = _resolve_edge_key(cand_sid, edge_by_sec_id, sec_by_id, graph)
+        if cand_key is None:
+            continue
+        metrics = _edge_distance_and_endpoint(cand_key, h_rd, graph, project_to_rd)
+        if metrics is None:
+            continue
+        cand_dist = metrics[0]
+        if cand_dist < orig_dist and (best is None or cand_dist < best[2]):
+            best = (cand_sid, cand_key, cand_dist)
+    return best
+
+
+def _resolve_harbour_entry(
+    h,
+    raw_id_str: str,
+    overrides: dict[str, dict],
+    edge_by_sec_id: dict[str, tuple],
+    sec_by_id: dict,
+    sections_by_route: dict[str, list[tuple[str, float, float]]],
+    graph: nx.Graph,
+    project_to_rd,
+) -> tuple[tuple | None, dict, dict | None]:
+    """Resolve target graph edge, updated harbour dict, and optional FIS discrepancy."""
+    h_dict = dict(h)
+    orig_sec_id = stringify_id(h_dict.get("section_id", h_dict.get("FairwaySectionId")))
+    override = overrides.get(raw_id_str)
+
+    if override:
+        if override.get("lon") is not None and override.get("lat") is not None:
+            h_dict["geometry"] = Point(float(override["lon"]), float(override["lat"]))
+        if override.get("name"):
+            h_dict["name"] = str(override["name"])
+        target_sec_id = stringify_id(override.get("section_id")) or orig_sec_id
+        edge_key = (
+            _resolve_edge_key(target_sec_id, edge_by_sec_id, sec_by_id, graph)
+            if target_sec_id
+            else None
+        )
+        h_dict["_resolved_section_id"] = target_sec_id
+        h_dict["_orig_section_id"] = orig_sec_id
+        h_dict["_resolution_method"] = "manual_override"
+        discrepancy = {
+            "harbour_id": raw_id_str,
+            "name": str(h_dict.get("name") or "").strip(),
+            "issue_type": "manual_override",
+            "orig_section_id": orig_sec_id,
+            "resolved_section_id": target_sec_id,
+            "reason": str(override.get("reason") or ""),
+        }
+        return edge_key, h_dict, discrepancy
+
+    if not orig_sec_id:
+        logger.warning("Harbour %s has no section_id; skipping.", raw_id_str)
+        return None, h_dict, None
+
+    edge_key = _resolve_edge_key(orig_sec_id, edge_by_sec_id, sec_by_id, graph)
+    if edge_key is None:
+        logger.warning(
+            "Harbour %s references section_id '%s' which was not found in the graph; skipping.",
+            raw_id_str,
+            orig_sec_id,
+        )
+        return None, h_dict, None
+
+    h_dict["_resolved_section_id"] = orig_sec_id
+    h_dict["_orig_section_id"] = orig_sec_id
+    h_dict["_resolution_method"] = "section_id"
+
+    discrepancy = _check_and_retarget_stale_section(
+        h_dict,
+        raw_id_str,
+        orig_sec_id,
+        edge_key,
+        sections_by_route,
+        edge_by_sec_id,
+        sec_by_id,
+        graph,
+        project_to_rd,
+    )
+    if discrepancy is not None and "_retargeted_edge_key" in discrepancy:
+        edge_key = discrepancy.pop("_retargeted_edge_key")
+    return edge_key, h_dict, discrepancy
+
+
+def _check_and_retarget_stale_section(
+    h_dict: dict,
+    raw_id_str: str,
+    orig_sec_id: str,
+    edge_key: tuple,
+    sections_by_route: dict[str, list[tuple[str, float, float]]],
+    edge_by_sec_id: dict[str, tuple],
+    sec_by_id: dict,
+    graph: nx.Graph,
+    project_to_rd,
+) -> dict | None:
+    """Check if harbour km is outside FairwaySectionId and retarget if km section is closer."""
+    sec = sec_by_id.get(orig_sec_id)
+    km_range = _km_range_for_row(sec) if sec is not None else None
+    route_id = stringify_id(h_dict.get("route_id", h_dict.get("RouteId")))
+    route_km_raw = h_dict.get("route_km_begin", h_dict.get("RouteKmBegin"))
+    if (
+        km_range is None
+        or not route_id
+        or route_km_raw is None
+        or pd.isna(route_km_raw)
+    ):
+        return None
+
+    route_km = float(route_km_raw)
+    if km_range[0] - _KM_TOLERANCE <= route_km <= km_range[1] + _KM_TOLERANCE:
+        return None
+
+    h_geom = h_dict.get("geometry")
+    if h_geom is None:
+        return None
+    if h_geom.geom_type != "Point":
+        h_geom = h_geom.centroid
+    h_rd = transform(project_to_rd, h_geom)
+    orig_metrics = _edge_distance_and_endpoint(edge_key, h_rd, graph, project_to_rd)
+    if orig_metrics is None:
+        return None
+    orig_dist, at_endpoint = orig_metrics
+
+    h_name = str(h_dict.get("name") or "Unnamed Harbour").strip()
+    if at_endpoint:
+        better = _find_closer_km_section(
+            route_id,
+            route_km,
+            orig_dist,
+            h_rd,
+            sections_by_route,
+            edge_by_sec_id,
+            sec_by_id,
+            graph,
+            project_to_rd,
+        )
+        if better is not None:
+            new_sid, new_key, new_dist = better
+            logger.warning(
+                "Harbour %s (%s): FairwaySectionId '%s' (%.1fm, km %.3f outside [%.3f, %.3f]) "
+                "reassigned to '%s' (%.1fm) via RouteId '%s'.",
+                raw_id_str,
+                h_name,
+                orig_sec_id,
+                orig_dist,
+                route_km,
+                km_range[0],
+                km_range[1],
+                new_sid,
+                new_dist,
+                route_id,
+            )
+            h_dict["_resolved_section_id"] = new_sid
+            h_dict["_resolution_method"] = "route_km_fallback"
+            return {
+                "_retargeted_edge_key": new_key,
+                "harbour_id": raw_id_str,
+                "name": h_name,
+                "issue_type": "route_km_fallback",
+                "orig_section_id": orig_sec_id,
+                "resolved_section_id": new_sid,
+                "orig_dist_m": round(orig_dist, 1),
+                "resolved_dist_m": round(new_dist, 1),
+                "reason": (
+                    f"km {route_km:.3f} outside [{km_range[0]:.3f}, {km_range[1]:.3f}] "
+                    f"on route {route_id}"
+                ),
+            }
+
+    return {
+        "harbour_id": raw_id_str,
+        "name": h_name,
+        "issue_type": "km_out_of_range",
+        "orig_section_id": orig_sec_id,
+        "resolved_section_id": orig_sec_id,
+        "orig_dist_m": round(orig_dist, 1),
+        "resolved_dist_m": round(orig_dist, 1),
+        "reason": (
+            f"km {route_km:.3f} outside [{km_range[0]:.3f}, {km_range[1]:.3f}] "
+            f"on route {route_id}; kept FairwaySectionId"
+        ),
+    }
+
+
 def integrate_harbours(
     graph: nx.Graph,
     datasets: dict,
@@ -634,11 +932,9 @@ def integrate_harbours(
 ) -> nx.Graph:
     """Integrates harbours from vinharbour as spliced nodes and access edges in the graph.
 
-    Uses ID-based matching via FairwaySectionId / section_id and FairwaySplicer to project
-    harbours onto the corresponding fairway section in RD New (EPSG:28992). Inserts connection
-    nodes on the fairway, splices fairway edges cleanly, and adds short harbour_access edges.
-    A harbour at the start or end of its section attaches to the existing junction. Each
-    harbour node is a leaf at least HARBOUR_MIN_ACCESS_LENGTH_M from the fairway.
+    Uses manual overrides (config/schema.toml), FairwaySectionId / section_id, and
+    RouteId + RouteKmBegin fallback when FairwaySectionId is stale, then FairwaySplicer
+    to project harbours onto the corresponding fairway section in RD New (EPSG:28992).
     """
     harbours = datasets.get("vinharbour")
     if harbours is None or harbours.empty:
@@ -677,57 +973,35 @@ def integrate_harbours(
             if sid is not None:
                 sec_by_id[stringify_id(sid)] = r
 
+    sections_by_route = _build_sections_by_route(sections)
+    overrides = _load_harbour_overrides()
+    discrepancies: list[dict] = []
+
     # Group harbours by graph edge
     harbours_by_edge = defaultdict(list)
     for _, h in harbours.iterrows():
         raw_id = h.get("id", h.get("Id"))
         if raw_id is None:
             continue
-        sec_id = stringify_id(h.get("section_id", h.get("FairwaySectionId")))
-        if not sec_id:
-            logger.warning("Harbour %s has no section_id; skipping.", raw_id)
-            continue
-
-        edge_key = edge_by_sec_id.get(sec_id)
-        if edge_key is None and sec_by_id:
-            sec = sec_by_id.get(sec_id)
-            if sec is not None:
-                sj = sec.get("start_junction_id", sec.get("StartJunctionId"))
-                ej = sec.get("end_junction_id", sec.get("EndJunctionId"))
-                if sj is not None and ej is not None:
-                    cand_u, cand_v = None, None
-                    for cand in (
-                        sj,
-                        stringify_id(sj),
-                        int(sj) if str(sj).isdigit() else None,
-                    ):
-                        if cand is not None and graph.has_node(cand):
-                            cand_u = cand
-                            break
-                    for cand in (
-                        ej,
-                        stringify_id(ej),
-                        int(ej) if str(ej).isdigit() else None,
-                    ):
-                        if cand is not None and graph.has_node(cand):
-                            cand_v = cand
-                            break
-                    if (
-                        cand_u is not None
-                        and cand_v is not None
-                        and graph.has_edge(cand_u, cand_v)
-                    ):
-                        edge_key = tuple(sorted([cand_u, cand_v]))
-
+        raw_id_str = stringify_id(raw_id)
+        edge_key, h_dict, discrepancy = _resolve_harbour_entry(
+            h,
+            raw_id_str,
+            overrides,
+            edge_by_sec_id,
+            sec_by_id,
+            sections_by_route,
+            graph,
+            project_to_rd,
+        )
+        if discrepancy is not None:
+            discrepancies.append(discrepancy)
         if edge_key is None:
-            logger.warning(
-                "Harbour %s references section_id '%s' which was not found in the graph; skipping.",
-                raw_id,
-                sec_id,
-            )
             continue
 
-        harbours_by_edge[edge_key].append(h)
+        harbours_by_edge[edge_key].append(h_dict)
+
+    graph.graph["harbour_discrepancies"] = discrepancies
 
     harbour_nodes_added = 0
     harbour_edges_added = 0
@@ -843,18 +1117,28 @@ def integrate_harbours(
                 if len(locode) < 5 and len(isrs_id) >= 5:
                     locode = isrs_id[:5]
 
-                graph.add_node(
-                    hid,
-                    node_id=hid,
-                    node_type="harbour",
-                    name=h_name,
-                    locode=locode,
-                    isrs_id=isrs_id,
-                    vin_code=vin_code,
-                    city=city,
-                    geometry=h_geom,
-                    source_geometry_wkt=h_source_geom.wkt,
-                )
+                node_kwargs = {
+                    "node_id": hid,
+                    "node_type": "harbour",
+                    "name": h_name,
+                    "locode": locode,
+                    "isrs_id": isrs_id,
+                    "vin_code": vin_code,
+                    "city": city,
+                    "geometry": h_geom,
+                    "source_geometry_wkt": h_source_geom.wkt,
+                    "section_id": h.get("_resolved_section_id", ""),
+                    "orig_section_id": h.get("_orig_section_id", ""),
+                    "resolution_method": h.get("_resolution_method", "section_id"),
+                }
+                route_id = stringify_id(h.get("route_id", h.get("RouteId")))
+                if route_id:
+                    node_kwargs["route_id"] = route_id
+                route_km = h.get("route_km_begin", h.get("RouteKmBegin"))
+                if route_km is not None and not pd.isna(route_km):
+                    node_kwargs["route_km_begin"] = float(route_km)
+
+                graph.add_node(hid, **node_kwargs)
                 harbour_nodes_added += 1
 
                 access_line = LineString([h_geom, conn_pt_4326])
