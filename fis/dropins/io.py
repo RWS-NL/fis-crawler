@@ -150,6 +150,7 @@ def export_graph(
 
     nodes_gdf = gpd.GeoDataFrame(nodes_rows, geometry="geometry", crs="EPSG:4326")
     edges_gdf = gpd.GeoDataFrame(edges_rows, geometry="geometry", crs="EPSG:4326")
+    nodes_gdf, edges_gdf = _split_parallel_edges(nodes_gdf, edges_gdf)
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -174,6 +175,178 @@ def export_graph(
         output_dir,
         harbours=harbours or [],
     )
+
+
+def _split_parallel_edges(
+    nodes_gdf: gpd.GeoDataFrame, edges_gdf: gpd.GeoDataFrame
+) -> Tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """Split parallel edges in a simple graph by inserting a midpoint junction node.
+
+    When two distinct fairway segments share the same unordered ``(source_node,
+    target_node)`` pair, inserting an intermediate node on the second segment
+    preserves both routes and their attributes in ``nx.Graph`` and keeps
+    ``edges.geoparquet`` consistent with ``graph.pickle``.
+    """
+    from pyproj import Geod
+    from shapely.geometry import LineString, Point
+    from shapely.ops import substring
+
+    geod = Geod(ellps="WGS84")
+    seen_pairs: set[Tuple[str, str]] = set()
+    new_nodes: List[Dict] = []
+    new_edges: List[Dict] = []
+
+    for idx, row in edges_gdf.iterrows():
+        u = row.get("source_node")
+        v = row.get("target_node")
+        if pd.isna(u) or pd.isna(v):
+            new_edges.append(row.to_dict())
+            continue
+        pair = tuple(sorted((str(u), str(v))))
+        if pair not in seen_pairs or str(u) == str(v):
+            seen_pairs.add(pair)
+            new_edges.append(row.to_dict())
+            continue
+
+        # Parallel edge detected: split at midpoint so nx.Graph keeps both paths.
+        geom = row.geometry
+        if isinstance(geom, LineString) and geom.length > 0:
+            mid_pt = geom.interpolate(0.5, normalized=True)
+            geom_1 = substring(geom, 0.0, 0.5, normalized=True)
+            geom_2 = substring(geom, 0.5, 1.0, normalized=True)
+        else:
+            mid_pt = geom.centroid if geom is not None else Point(0, 0)
+            geom_1 = geom
+            geom_2 = geom
+
+        eid = utils.stringify_id(row.get("id")) or str(idx)
+        mid_id = f"split_{eid}_{idx}"
+        new_nodes.append(
+            {
+                "id": mid_id,
+                "feature_type": "node",
+                "node_type": "junction",
+                "node_id": mid_id,
+                "geometry": mid_pt,
+            }
+        )
+        base = row.to_dict()
+        edge_1 = {
+            **base,
+            "id": f"{eid}_a",
+            "target_node": mid_id,
+            "geometry": geom_1,
+            "length_m": geod.geometry_length(geom_1) if geom_1 is not None else 0.0,
+        }
+        edge_2 = {
+            **base,
+            "id": f"{eid}_b",
+            "source_node": mid_id,
+            "geometry": geom_2,
+            "length_m": geod.geometry_length(geom_2) if geom_2 is not None else 0.0,
+        }
+        new_edges.extend([edge_1, edge_2])
+
+    if not new_nodes:
+        result = (nodes_gdf, edges_gdf)
+        return result
+
+    updated_nodes = gpd.GeoDataFrame(
+        pd.concat(
+            [nodes_gdf, gpd.GeoDataFrame(new_nodes, crs="EPSG:4326")], ignore_index=True
+        ),
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    updated_edges = gpd.GeoDataFrame(new_edges, geometry="geometry", crs="EPSG:4326")
+    result = (updated_nodes, updated_edges)
+    return result
+
+
+def _split_parallel_edges(
+    nodes_gdf: gpd.GeoDataFrame, edges_gdf: gpd.GeoDataFrame
+) -> Tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """Split parallel edges in a simple graph by inserting a midpoint junction node.
+
+    When two distinct fairway segments share the same unordered ``(source_node,
+    target_node)`` pair, inserting an intermediate node on the second segment
+    preserves both routes and their attributes in ``nx.Graph`` and keeps
+    ``edges.geoparquet`` consistent with ``graph.pickle``.
+    """
+    from pyproj import Geod
+    from shapely.geometry import LineString, Point
+    from shapely.ops import substring
+
+    geod = Geod(ellps="WGS84")
+    seen_pairs: set[Tuple[str, str]] = set()
+    new_nodes: List[Dict] = []
+    new_edges: List[Dict] = []
+
+    for idx, row in edges_gdf.iterrows():
+        u = row.get("source_node")
+        v = row.get("target_node")
+        if pd.isna(u) or pd.isna(v):
+            new_edges.append(row.to_dict())
+            continue
+        pair = tuple(sorted((str(u), str(v))))
+        if pair not in seen_pairs or str(u) == str(v):
+            seen_pairs.add(pair)
+            new_edges.append(row.to_dict())
+            continue
+
+        # Parallel edge detected: split at midpoint so nx.Graph keeps both paths.
+        geom = row.geometry
+        if isinstance(geom, LineString) and geom.length > 0:
+            mid_pt = geom.interpolate(0.5, normalized=True)
+            geom_1 = substring(geom, 0.0, 0.5, normalized=True)
+            geom_2 = substring(geom, 0.5, 1.0, normalized=True)
+        else:
+            mid_pt = geom.centroid if geom is not None else Point(0, 0)
+            geom_1 = geom
+            geom_2 = geom
+
+        eid = utils.stringify_id(row.get("id")) or str(idx)
+        mid_id = f"split_{eid}_{idx}"
+        new_nodes.append(
+            {
+                "id": mid_id,
+                "feature_type": "node",
+                "node_type": "junction",
+                "node_id": mid_id,
+                "geometry": mid_pt,
+            }
+        )
+        base = row.to_dict()
+        edge_1 = {
+            **base,
+            "id": f"{eid}_a",
+            "target_node": mid_id,
+            "geometry": geom_1,
+            "length_m": geod.geometry_length(geom_1) if geom_1 is not None else 0.0,
+        }
+        edge_2 = {
+            **base,
+            "id": f"{eid}_b",
+            "source_node": mid_id,
+            "geometry": geom_2,
+            "length_m": geod.geometry_length(geom_2) if geom_2 is not None else 0.0,
+        }
+        new_edges.extend([edge_1, edge_2])
+
+    if not new_nodes:
+        result = (nodes_gdf, edges_gdf)
+        return result
+
+    updated_nodes = gpd.GeoDataFrame(
+        pd.concat(
+            [nodes_gdf, gpd.GeoDataFrame(new_nodes, crs="EPSG:4326")], ignore_index=True
+        ),
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    updated_edges = gpd.GeoDataFrame(new_edges, geometry="geometry", crs="EPSG:4326")
+    result = (updated_nodes, updated_edges)
+    return result
 
 
 def _separate_features(all_features: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
