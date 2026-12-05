@@ -47,12 +47,26 @@ def dropins_cli():
     help="Include berths as nodes and access edges in the graph. Caution: This adds many extra edges.",
 )
 @click.option(
+    "--include-harbours/--no-harbours",
+    default=True,
+    help="Include harbours (vinharbour, with UN/LOCODEs) as leaf nodes and access edges (default: enabled for source='fis').",
+)
+@click.option(
     "--source",
     type=click.Choice(["fis", "euris"]),
     default="fis",
     help="Data source to use for schematization. 'fis' (default) uses Dutch FIS/DISK data; 'euris' uses European data.",
 )
-def schematize(export_dir, disk_dir, output_dir, bbox, mode, include_berths, source):
+def schematize(
+    export_dir,
+    disk_dir,
+    output_dir,
+    bbox,
+    mode,
+    include_berths,
+    include_harbours,
+    source,
+):
     """Integrate locks and bridges into fairways globally."""
     bbox_tuple = None
     if bbox:
@@ -66,6 +80,7 @@ def schematize(export_dir, disk_dir, output_dir, bbox, mode, include_berths, sou
     from fis.dropins.io import load_dropins_with_spatial_matching
     from fis.dropins.euris_io import load_dropins_with_explicit_linking
 
+    harbours = []
     if source == "euris":
         (
             lock_complexes,
@@ -89,6 +104,10 @@ def schematize(export_dir, disk_dir, output_dir, bbox, mode, include_berths, sou
             sections,
             openings,
         ) = load_dropins_with_spatial_matching(export_dir, disk_dir, bbox=bbox_tuple)
+        if include_harbours:
+            from fis.dropins.harbours import load_harbour_dropins
+
+            harbours = load_harbour_dropins(export_dir, sections, bbox=bbox_tuple)
 
     build_integrated_dropins_graph(
         lock_complexes,
@@ -100,4 +119,6 @@ def schematize(export_dir, disk_dir, output_dir, bbox, mode, include_berths, sou
         output_dir,
         mode=mode,
         include_berths=include_berths,
+        harbours=harbours,
+        include_harbours=include_harbours,
     )

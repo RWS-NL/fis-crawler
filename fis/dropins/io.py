@@ -11,6 +11,7 @@ from fis.bridge.core import group_bridge_complexes as group_bridges
 from fis import utils
 from fis.dropins.terminals import build_terminals_gdf
 from fis.dropins.berths import build_berths_gdf
+from fis.dropins.harbours import build_harbours_gdf
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ def export_graph(
     terminals: List[Dict],
     berths: List[Dict],
     output_dir: pathlib.Path,
+    harbours: List[Dict] = None,
 ):
     """Exports the generated graph features to GeoJSON/GeoParquet."""
     import networkx as nx
@@ -170,6 +172,7 @@ def export_graph(
         nodes_gdf,
         edges_gdf,
         output_dir,
+        harbours=harbours or [],
     )
 
 
@@ -218,6 +221,7 @@ def _export_dataframes(
     nodes_gdf,
     edges_gdf,
     output_dir,
+    harbours=None,
 ):
     from fis.lock.graph import (
         build_locks_gdf,
@@ -238,6 +242,7 @@ def _export_dataframes(
         "openings": build_openings_gdf(bridge_complexes),
         "terminals": build_terminals_gdf(terminals),
         "berths": build_berths_gdf(berths),
+        "harbours": build_harbours_gdf(harbours or []),
     }
 
     schema = utils.load_schema()

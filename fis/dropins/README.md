@@ -22,15 +22,17 @@ uv run python -m fis.cli dropins schematize
 | `--source` | `fis` | Data source: `fis` (Dutch DISK) or `euris` (European) |
 | `--mode` | `detailed` | `detailed` or `simplified` |
 | `--include-berths` | `False` | Whether to include berths in the graph |
+| `--include-harbours` | `True` | Whether to include harbours (`vinharbour`, with UN/LOCODEs) in the graph |
 | `--bbox` | `None` | Filter by bounding box `minx,miny,maxx,maxy` |
 
 ## Output Files
 
 Located in `output/dropins-schematization/` (or user-defined):
-- `nodes.geoparquet` / `.geojson`: All network nodes (junctions, split/merge, doors).
+- `nodes.geoparquet` / `.geojson`: All network nodes (junctions, split/merge, doors, harbours).
 - `edges.geoparquet` / `.geojson`: All network edges (fairway segments, passages, access).
 - `terminals.geoparquet` / `.geojson`: Integrated terminals.
 - `berths.geoparquet` / `.geojson`: Integrated berths.
+- `harbours.geoparquet` / `.geojson`: Integrated harbours.
 
 ## Module Structure
 
@@ -42,5 +44,6 @@ fis/dropins/
 ├── splicing.py  # Fairway splicing and geometry logic
 ├── terminals.py # Terminal-specific features
 ├── berths.py    # Berth-specific features
+├── harbours.py  # Harbour-specific features & #215 section resolution
 └── io.py        # Data loading and export
 ```

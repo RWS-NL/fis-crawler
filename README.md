@@ -46,6 +46,51 @@ Studies may use FIS only, EURIS only, or the merged network depending on scope.
 CRAWL → NETWORKS → ENRICH → SCHEMATIZE → MERGE
 ```
 
+```mermaid
+flowchart TD
+    subgraph crawl["1. Crawl"]
+        fis_raw["FIS Export<br/>(section, vinharbour, lock, bridge, ...)"]
+        disk_raw["DISK Export<br/>(lock &amp; bridge geometries)"]
+        euris_raw["EURIS Export<br/>(FairwaySection, Node, structures)"]
+    end
+
+    subgraph networks["2. Base Networks"]
+        fis_graph["fis.cli graph fis<br/>(output/fis-graph/)"]
+        euris_graph["fis.cli graph euris<br/>(output/euris-graph/)"]
+    end
+
+    subgraph enrich["3. Enrich"]
+        fis_enriched["fis.cli graph enrich-fis<br/>(dimensions, CEMT, locodes, harbours)<br/>output/fis-enriched/"]
+        euris_enriched["fis.cli graph enrich-euris<br/>(SailingSpeed)<br/>output/euris-enriched/"]
+    end
+
+    subgraph dropins["4. Drop-in Schematization (Parallel)"]
+        schematize["fis.cli dropins schematize<br/>(locks, bridges, terminals, berths, harbours)<br/>output/dropins-{fis,euris}-{detailed,simplified}/"]
+    end
+
+    subgraph merge["5. Merge &amp; Downstream"]
+        merged["fis.cli graph merge<br/>output/merged-graph/"]
+        validate["fis.cli graph validate<br/>(topology &amp; FIS discrepancy reports)"]
+        ivs["fis.cli ivs assign<br/>(UN/LOCODE &amp; traffic assignment)"]
+    end
+
+    fis_raw --> fis_graph
+    euris_raw --> euris_graph
+    fis_graph --> fis_enriched
+    fis_raw --> fis_enriched
+    euris_graph --> euris_enriched
+    euris_raw --> euris_enriched
+    fis_raw --> schematize
+    disk_raw --> schematize
+    euris_raw --> schematize
+    fis_enriched --> merged
+    euris_enriched --> merged
+    merged --> validate
+    merged --> ivs
+```
+
+*(D2 source: [docs/pipeline_workflow.d2](docs/pipeline_workflow.d2))*
+
 | Stage | Command | Output |
 |-------|---------|--------|
 | Crawl FIS | `scrapy crawl dataservice` | `output/fis-export/` |

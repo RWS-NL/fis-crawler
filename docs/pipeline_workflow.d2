@@ -1,0 +1,45 @@
+direction: down
+
+crawl: "1. Crawl" {
+  fis_raw: "FIS Export\n(section, vinharbour, lock, bridge, ...)"
+  disk_raw: "DISK Export\n(lock & bridge geometries)"
+  euris_raw: "EURIS Export\n(FairwaySection, Node, structures)"
+}
+
+networks: "2. Base Networks" {
+  fis_graph: "fis.cli graph fis\n(output/fis-graph/)"
+  euris_graph: "fis.cli graph euris\n(output/euris-graph/)"
+}
+
+enrich: "3. Enrich" {
+  fis_enriched: "fis.cli graph enrich-fis\n(dimensions, CEMT, locodes, harbours)\noutput/fis-enriched/"
+  euris_enriched: "fis.cli graph enrich-euris\n(SailingSpeed)\noutput/euris-enriched/"
+}
+
+dropins: "4. Drop-in Schematization (Parallel)" {
+  schematize: "fis.cli dropins schematize\n(locks, bridges, terminals, berths, harbours)\noutput/dropins-{fis,euris}-{detailed,simplified}/"
+}
+
+merge: "5. Merge & Downstream" {
+  merged: "fis.cli graph merge\noutput/merged-graph/"
+  validate: "fis.cli graph validate\n(topology & FIS discrepancy reports)"
+  ivs: "fis.cli ivs assign\n(UN/LOCODE & traffic assignment)"
+}
+
+crawl.fis_raw -> networks.fis_graph
+crawl.euris_raw -> networks.euris_graph
+
+networks.fis_graph -> enrich.fis_enriched
+crawl.fis_raw -> enrich.fis_enriched
+
+networks.euris_graph -> enrich.euris_enriched
+crawl.euris_raw -> enrich.euris_enriched
+
+crawl.fis_raw -> dropins.schematize
+crawl.disk_raw -> dropins.schematize
+crawl.euris_raw -> dropins.schematize
+
+enrich.fis_enriched -> merge.merged
+enrich.euris_enriched -> merge.merged
+merge.merged -> merge.validate
+merge.merged -> merge.ivs
