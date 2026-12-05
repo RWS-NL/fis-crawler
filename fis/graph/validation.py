@@ -391,8 +391,13 @@ class GraphValidator:
         not_leaf = []
         short_access = []
         unreachable = []
+        km_out_of_range = []
+        resolution_methods: Dict[str, int] = {}
         attachment_nodes = set()
         for h in harbours:
+            h_data = self.graph.nodes[h]
+            method = h_data.get("resolution_method", "section_id")
+            resolution_methods[method] = resolution_methods.get(method, 0) + 1
             neighbours = list(self.graph.neighbors(h))
             access = [
                 m
@@ -406,6 +411,15 @@ class GraphValidator:
                 length = self.graph[h][m].get("length_m") or 0.0
                 if length < min_geodesic_len:
                     short_access.append({"node": h, "attached_to": m, "length": length})
+                if self._harbour_km_outside_fairway(h_data, m):
+                    km_out_of_range.append(
+                        {
+                            "node": h,
+                            "name": h_data.get("name", ""),
+                            "route_km_begin": h_data.get("route_km_begin"),
+                            "section_id": h_data.get("section_id", ""),
+                        }
+                    )
             if h not in largest:
                 unreachable.append({"node": h})
 
@@ -421,6 +435,7 @@ class GraphValidator:
             if len(fairway) != 2:
                 dangling.append({"node": n, "fairway_neighbours": fairway})
 
+        discrepancies = list(self.graph.graph.get("harbour_discrepancies", []))
         failed = not_leaf or short_access or dangling or unreachable
         harbour_health = {
             "total_harbours": len(harbours),
@@ -430,10 +445,52 @@ class GraphValidator:
             "short_access": short_access,
             "dangling_connections": dangling,
             "unreachable": unreachable,
+            "km_out_of_range": km_out_of_range,
+            "resolution_methods": resolution_methods,
+            "discrepancies": discrepancies,
             "status": "FAIL" if failed else "PASS",
         }
         self.results["harbours"] = harbour_health
         return harbour_health
+
+    def _harbour_km_outside_fairway(self, h_data: Dict[str, Any], conn_node) -> bool:
+        """Return True if harbour route_km_begin lies outside all attached fairway edges.
+
+        Filters incident edges at ``conn_node`` to the harbour's ``route_id``
+        when available so unrelated routes meeting at the same junction cannot
+        mask an out-of-range km.
+        """
+        rkm = h_data.get("route_km_begin")
+        if rkm is None:
+            return False
+        harbour_route_id = h_data.get("route_id")
+        fairway_ranges = []
+        for nb in self.graph.neighbors(conn_node):
+            ed = self.graph[conn_node][nb]
+            if ed.get("segment_type") == "harbour_access":
+                continue
+            edge_route_id = ed.get("route_id", ed.get("RouteId"))
+            if (
+                harbour_route_id
+                and edge_route_id is not None
+                and str(edge_route_id) != str(harbour_route_id)
+            ):
+                continue
+            kb = ed.get("route_km_begin", ed.get("RouteKmBegin"))
+            ke = ed.get("route_km_end", ed.get("RouteKmEnd"))
+            if kb is not None and ke is not None:
+                # Section km values can run in reverse route direction (begin > end),
+                # so normalize to an ordered (min, max) interval before checking bounds.
+                fairway_ranges.append(
+                    (min(float(kb), float(ke)), max(float(kb), float(ke)))
+                )
+        if not fairway_ranges:
+            return False
+        in_any_range = any(
+            lo - 1e-6 <= float(rkm) <= hi + 1e-6 for lo, hi in fairway_ranges
+        )
+        is_outside = not in_any_range
+        return is_outside
 
     def check_edge_keys(self) -> Dict[str, Any]:
         """Check that every non-harbour edge has an edge key (fis_id or code)."""

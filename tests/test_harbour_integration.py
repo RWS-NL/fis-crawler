@@ -282,6 +282,92 @@ class TestHarbourIntegration(unittest.TestCase):
             G_enriched, G_enriched.nodes["harbour_7"]["geometry"]
         )
 
+    def _two_section_route_graph(
+        self, harbour_geom, fairway_section_id, route_km_begin
+    ):
+        G = nx.Graph()
+        p1, p2, p3 = Point(5.0, 52.0), Point(5.02, 52.0), Point(5.04, 52.0)
+        line1 = LineString([p1, p2])
+        line2 = LineString([p2, p3])
+        G.add_node(100, geometry=p1)
+        G.add_node(200, geometry=p2)
+        G.add_node(300, geometry=p3)
+        G.add_edge(100, 200, Id=1, geometry=line1, length_m=1380.0)
+        G.add_edge(200, 300, Id=2, geometry=line2, length_m=1380.0)
+
+        harbour_gdf = gpd.GeoDataFrame(
+            [
+                {
+                    "Id": 99,
+                    "Name": "Route Harbour",
+                    "FairwaySectionId": fairway_section_id,
+                    "RouteId": 500,
+                    "RouteKmBegin": route_km_begin,
+                    "geometry": harbour_geom,
+                }
+            ],
+            geometry="geometry",
+            crs="EPSG:4326",
+        )
+        sections_gdf = gpd.GeoDataFrame(
+            [
+                {
+                    "Id": 1,
+                    "StartJunctionId": 100,
+                    "EndJunctionId": 200,
+                    "RouteId": 500,
+                    "RouteKmBegin": 0.0,
+                    "RouteKmEnd": 1.38,
+                    "geometry": line1,
+                },
+                {
+                    "Id": 2,
+                    "StartJunctionId": 200,
+                    "EndJunctionId": 300,
+                    "RouteId": 500,
+                    "RouteKmBegin": 1.38,
+                    "RouteKmEnd": 2.76,
+                    "geometry": line2,
+                },
+            ],
+            geometry="geometry",
+            crs="EPSG:4326",
+        )
+        return G, {"vinharbour": harbour_gdf, "section": sections_gdf}
+
+    def test_stale_fairway_section_id_reassigned_via_route_km(self):
+        # Harbour sits next to section 1 (km 0.7), but FairwaySectionId points to section 2
+        G, datasets = self._two_section_route_graph(
+            Point(5.01, 52.001), fairway_section_id=2, route_km_begin=0.7
+        )
+        G_enriched = integrate_harbours(G, datasets)
+
+        h_data = G_enriched.nodes["harbour_99"]
+        self.assertEqual(h_data["section_id"], "1")
+        self.assertEqual(h_data["orig_section_id"], "2")
+        self.assertEqual(h_data["resolution_method"], "route_km_fallback")
+        self.assertTrue(G_enriched.has_edge("harbour_99", "harbour_99_connection"))
+        self.assertTrue(G_enriched.has_edge(100, "harbour_99_connection"))
+        self.assertTrue(G_enriched.has_edge("harbour_99_connection", 200))
+        discrepancies = G_enriched.graph["harbour_discrepancies"]
+        self.assertEqual(len(discrepancies), 1)
+        self.assertEqual(discrepancies[0]["issue_type"], "route_km_fallback")
+
+    def test_stale_route_km_keeps_closer_fairway_section_id(self):
+        # Harbour sits next to section 1, but RouteKmBegin points to section 2 (farther away)
+        G, datasets = self._two_section_route_graph(
+            Point(5.01, 52.001), fairway_section_id=1, route_km_begin=2.0
+        )
+        G_enriched = integrate_harbours(G, datasets)
+
+        h_data = G_enriched.nodes["harbour_99"]
+        self.assertEqual(h_data["section_id"], "1")
+        self.assertEqual(h_data["resolution_method"], "section_id")
+        self.assertTrue(G_enriched.has_edge(100, "harbour_99_connection"))
+        discrepancies = G_enriched.graph["harbour_discrepancies"]
+        self.assertEqual(len(discrepancies), 1)
+        self.assertEqual(discrepancies[0]["issue_type"], "km_out_of_range")
+
     def _assert_beside_fairway(self, G, harbour_geom):
         to_rd = pyproj.Transformer.from_crs(
             "EPSG:4326", settings.PROJECTED_CRS, always_xy=True

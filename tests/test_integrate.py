@@ -180,3 +180,25 @@ def test_split_edge_at_node():
     assert g.has_edge("BE_T2691", "BE_T4036")
     assert g.edges["BE_T3999", "BE_T2691"]["code"] == "BE6659300015"
     assert g.edges["BE_T2691", "BE_T4036"]["code"] == "BE6659300015"
+
+
+def test_merge_graphs_preserves_harbour_discrepancies(fis_graph, euris_graph):
+    """Harbour discrepancy metadata on fis_graph survives merge_graphs() for validation."""
+    from fis.graph.validation import GraphValidator
+
+    fis_graph.graph["harbour_discrepancies"] = [
+        {
+            "harbour_id": "99",
+            "name": "Test Harbour",
+            "issue_type": "route_km_fallback",
+            "orig_section_id": "2",
+            "resolved_section_id": "1",
+            "orig_dist_m": 200.0,
+            "resolved_dist_m": 5.0,
+            "reason": "test",
+        }
+    ]
+    merged = merge_graphs(fis_graph, euris_graph, [])
+    result = GraphValidator(merged).check_harbours()
+    assert len(result["discrepancies"]) == 1
+    assert result["discrepancies"][0]["harbour_id"] == "99"

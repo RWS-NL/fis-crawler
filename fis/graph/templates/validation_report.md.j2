@@ -117,6 +117,19 @@ Harbours hang beside the fairway as leaves: one `harbour_access` edge of at leas
 - **Access shorter than {{ "%.0f"|format(harbours.min_access_length_m) }} m (on the fairway)**: {{ harbours.short_access|length }}
 - **Connection nodes without two fairway neighbours (fairway cut)**: {{ harbours.dangling_connections|length }}
 - **Outside the largest component**: {{ harbours.unreachable|length }}
+- **KM outside attached section range**: {{ harbours.km_out_of_range|default([])|length }}
+{% if harbours.resolution_methods %}
+- **Resolution methods**: {% for method, count in harbours.resolution_methods.items() %}`{{ method }}`={{ count }}{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}
+
+{% if harbours.discrepancies %}
+### Harbour FIS Discrepancies ({{ harbours.discrepancies|length }})
+| Harbour ID | Name | Issue Type | Orig Section | Resolved Section | Orig Dist (m) | Resolved Dist (m) | Reason |
+|------------|------|------------|--------------|------------------|---------------|-------------------|--------|
+{% for d in harbours.discrepancies[:50] %}
+| {{ d.harbour_id }} | {{ d.name }} | `{{ d.issue_type }}` | {{ d.orig_section_id }} | {{ d.resolved_section_id }} | {{ d.orig_dist_m if d.orig_dist_m is defined else "-" }} | {{ d.resolved_dist_m if d.resolved_dist_m is defined else "-" }} | {{ d.reason }} |
+{% endfor %}
+{% endif %}
 
 {% if harbours.not_leaf %}
 ### Harbours That Are Not a Leaf

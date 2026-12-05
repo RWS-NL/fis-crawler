@@ -217,6 +217,10 @@ def merge_graphs(
     """
     # Create combined graph with prefixed node IDs to avoid collisions
     combined = nx.Graph()
+    if "harbour_discrepancies" in fis_graph.graph:
+        combined.graph["harbour_discrepancies"] = list(
+            fis_graph.graph["harbour_discrepancies"]
+        )
 
     # Add FIS nodes
     # Lobith correction: Remove foreign nodes extending into Germany
