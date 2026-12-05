@@ -714,7 +714,12 @@ def _edge_distance_and_endpoint(
     graph: nx.Graph,
     project_to_rd,
 ) -> tuple[float, bool] | None:
-    """Return (distance_m, projects_onto_endpoint) in RD New for a graph edge."""
+    """Return ``(distance_m, projects_onto_endpoint)`` in RD New for a graph edge.
+
+    ``projects_onto_endpoint`` is True when the harbour projects within
+    ``HARBOUR_JUNCTION_SNAP_M`` of either end of the edge, which is the signature
+    of a harbour sitting beyond the end of a stale ``FairwaySectionId``.
+    """
     line_4326 = graph[edge_key[0]][edge_key[1]].get("geometry")
     if line_4326 is None or line_4326.geom_type != "LineString":
         return None
@@ -739,11 +744,20 @@ def _find_closer_km_section(
     graph: nx.Graph,
     project_to_rd,
 ) -> tuple[str, tuple, float] | None:
-    """Return (section_id, edge_key, dist_m) for the closest km-matching section if closer."""
+    """Return ``(section_id, edge_key, dist_m)`` for the closest km-matching section.
+
+    Searches all sections on ``route_id`` whose normalized ``[km_min, km_max]``
+    range contains ``route_km`` (within ``_KM_TOLERANCE``) and that exist in
+    ``graph``. Only returns a candidate if it is strictly closer in RD New than
+    ``orig_dist`` so stale ``RouteKmBegin`` values never pull a harbour away from
+    an already-adjacent ``FairwaySectionId``.
+    """
     best: tuple[str, tuple, float] | None = None
     for cand_sid, km_min, km_max in sections_by_route.get(route_id, ()):
+        # Skip sections on the same route whose km interval does not cover the harbour.
         if not (km_min - _KM_TOLERANCE <= route_km <= km_max + _KM_TOLERANCE):
             continue
+        # Ensure the candidate section actually corresponds to an edge in the graph.
         cand_key = _resolve_edge_key(cand_sid, edge_by_sec_id, sec_by_id, graph)
         if cand_key is None:
             continue
@@ -751,6 +765,7 @@ def _find_closer_km_section(
         if metrics is None:
             continue
         cand_dist = metrics[0]
+        # Only accept candidates strictly closer than the original FairwaySectionId.
         if cand_dist < orig_dist and (best is None or cand_dist < best[2]):
             best = (cand_sid, cand_key, cand_dist)
     return best
@@ -839,7 +854,17 @@ def _check_and_retarget_stale_section(
     graph: nx.Graph,
     project_to_rd,
 ) -> dict | None:
-    """Check if harbour km is outside FairwaySectionId and retarget if km section is closer."""
+    """Check if harbour km is outside FairwaySectionId and retarget if km section is closer.
+
+    Only retargets when all three hold:
+    1. ``route_km_begin`` lies outside the referenced section's km range.
+    2. The harbour projects onto the start or end of the referenced section.
+    3. A section on the same ``route_id`` containing ``route_km_begin`` is
+       strictly closer in RD New than the referenced section.
+
+    Always returns a discrepancy record whenever ``route_km_begin`` is outside
+    the referenced section's km range (even when keeping ``FairwaySectionId``).
+    """
     sec = sec_by_id.get(orig_sec_id)
     km_range = _km_range_for_row(sec) if sec is not None else None
     route_id = stringify_id(h_dict.get("route_id", h_dict.get("RouteId")))

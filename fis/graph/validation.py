@@ -454,7 +454,12 @@ class GraphValidator:
         return harbour_health
 
     def _harbour_km_outside_fairway(self, h_data: Dict[str, Any], conn_node) -> bool:
-        """Return True if harbour route_km_begin lies outside all attached fairway edges."""
+        """Return True if harbour route_km_begin lies outside all attached fairway edges.
+
+        Filters incident edges at ``conn_node`` to the harbour's ``route_id``
+        when available so unrelated routes meeting at the same junction cannot
+        mask an out-of-range km.
+        """
         rkm = h_data.get("route_km_begin")
         if rkm is None:
             return False
