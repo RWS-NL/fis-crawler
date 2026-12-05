@@ -153,7 +153,7 @@ def export_graph(
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    G = nx.MultiGraph()
+    G = nx.Graph()
     _populate_graph(G, nodes_gdf, edges_gdf)
 
     with open(output_dir / "graph.pickle", "wb") as f:

@@ -143,9 +143,9 @@ def test_dropins_graph_integrates_interior_and_endpoint_harbours(tmp_path):
 
     import networkx as nx
 
+    assert not isinstance(G, nx.MultiGraph)
     assert nx.is_connected(G)
-    # GraphValidator expects a simple Graph (dropins exports MultiGraph).
-    health = GraphValidator(nx.Graph(G)).check_harbours()
+    health = GraphValidator(G).check_harbours()
     assert health["status"] == "PASS"
     assert health["total_harbours"] == 2
 
@@ -200,6 +200,7 @@ def test_dropins_clusters_colocated_harbours_and_reads_canonical_code(tmp_path):
 
     import networkx as nx
 
+    assert not isinstance(G, nx.MultiGraph)
     assert nx.is_connected(G)
     assert G.has_edge("harbour_31", "harbour_31_connection")
     assert G.has_edge("harbour_32", "harbour_31_connection")
@@ -208,6 +209,6 @@ def test_dropins_clusters_colocated_harbours_and_reads_canonical_code(tmp_path):
     assert G.nodes["harbour_31"]["locode"] == "NLDOR"
     assert G.nodes["harbour_32"]["locode"] == "NLDOR"
 
-    health = GraphValidator(nx.Graph(G)).check_harbours()
+    health = GraphValidator(G).check_harbours()
     assert health["status"] == "PASS"
     assert health["total_harbours"] == 2
