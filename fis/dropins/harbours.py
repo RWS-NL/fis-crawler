@@ -76,7 +76,14 @@ def _resolve_harbour_section_id(
     sections_by_route: Dict[str, List[Tuple[str, float, float]]],
     project_to_rd,
 ) -> Tuple[str, str]:
-    """Resolve ``(section_id, resolution_method)`` using #215 rules."""
+    """Resolve ``(section_id, resolution_method)`` using the #215 guarded fallback.
+
+    Keeps ``FairwaySectionId`` as primary, and only reassigns to a section on the
+    same ``RouteId`` containing ``RouteKmBegin`` when:
+    1. ``route_km_begin`` lies outside the referenced section's km bounds,
+    2. the harbour projects onto the start or end of the referenced section, and
+    3. the km-matched section is strictly closer in RD New (``EPSG:28992``).
+    """
     sec_row = sec_by_id.get(orig_sec_id)
     if sec_row is None:
         return orig_sec_id, "section_id"
@@ -92,6 +99,7 @@ def _resolve_harbour_section_id(
     ):
         return orig_sec_id, "section_id"
 
+    # Fast path: harbour km falls inside the referenced section's km bounds.
     route_km = float(route_km_raw)
     if km_range[0] - _KM_TOLERANCE <= route_km <= km_range[1] + _KM_TOLERANCE:
         return orig_sec_id, "section_id"
@@ -109,6 +117,7 @@ def _resolve_harbour_section_id(
     if orig_line_rd is None:
         return orig_sec_id, "section_id"
 
+    # Only suspect a stale FairwaySectionId when the harbour snaps to its endpoint.
     orig_dist = float(h_rd.distance(orig_line_rd))
     orig_proj = float(orig_line_rd.project(h_rd))
     at_endpoint = (
@@ -118,6 +127,8 @@ def _resolve_harbour_section_id(
     if not at_endpoint:
         return orig_sec_id, "section_id"
 
+    # Search same-route sections covering route_km; require strictly closer distance
+    # so harbours with stale RouteKmBegin values are never pulled away.
     best: Optional[Tuple[str, float]] = None
     for cand_sid, km_min, km_max in sections_by_route.get(route_id, ()):
         if not (km_min - _KM_TOLERANCE <= route_km <= km_max + _KM_TOLERANCE):
@@ -301,7 +312,8 @@ def generate_harbour_graph_features(harbours: List[Dict[str, Any]]) -> List[Dict
         else:
             harbour_pt = source_pt
 
-        # Reuse the section endpoint junction when snapped; otherwise emit a connection node.
+        # Reuse the section endpoint or shared cluster junction when already set;
+        # otherwise emit a new connection node on the spliced fairway.
         existing_conn = harbour.get("connection_node_id")
         if existing_conn:
             conn_id = utils.stringify_id(existing_conn)
@@ -320,8 +332,12 @@ def generate_harbour_graph_features(harbours: List[Dict[str, Any]]) -> List[Dict
                 }
             )
 
-        isrs_id = str(harbour.get("isrs_id") or harbour.get("Code") or "")
+        # Support both raw FIS ("Code") and normalized canonical ("code") ISRS fields.
+        isrs_id = str(
+            harbour.get("isrs_id") or harbour.get("code") or harbour.get("Code") or ""
+        )
         locode = str(harbour.get("locode") or harbour.get("UnLocationCode") or "")
+        # Fall back to the 5-character UN/LOCODE prefix of the ISRS code when absent.
         if len(locode) < 5 and len(isrs_id) >= 5:
             locode = isrs_id[:5]
 

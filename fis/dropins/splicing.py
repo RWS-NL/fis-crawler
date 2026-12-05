@@ -286,6 +286,9 @@ def _generate_structure_cuts(
     end_junc: Any = None,
 ) -> List[StructureCut]:
     cuts = []
+    # Track interior harbour cut distances on this section so co-located harbours
+    # share one connection node and never produce zero-length segments between cuts.
+    harbour_clusters: List[Tuple[float, str]] = []
     for dropin in dropins_on_sec:
         obj = dropin["obj"]
         # Use 'topological_anchor' for precise splicing position (e.g. snapped points for EURIS)
@@ -317,6 +320,28 @@ def _generate_structure_cuts(
                 obj["connection_node_id"] = utils.stringify_id(end_junc)
                 obj["connection_geometry"] = Point(line_geom.coords[-1]).wkt
                 continue
+
+            # Cluster co-located interior harbours onto a single shared cut/connection.
+            shared = next(
+                (
+                    (c_dist, c_id)
+                    for c_dist, c_id in harbour_clusters
+                    if abs(dist - c_dist) < settings.HARBOUR_JUNCTION_SNAP_M
+                ),
+                None,
+            )
+            if shared is not None:
+                shared_dist, shared_id = shared
+                conn_4326 = (
+                    gpd.GeoSeries([line_rd.interpolate(shared_dist)], crs=projected_crs)
+                    .to_crs("EPSG:4326")
+                    .iloc[0]
+                )
+                obj["connection_node_id"] = f"harbour_{shared_id}_connection"
+                obj["connection_geometry"] = conn_4326.wkt
+                continue
+            hid_str = utils.stringify_id(obj.get("id", obj.get("Id")))
+            harbour_clusters.append((dist, hid_str))
 
         if dropin["type"] == "lock":
             buffer_dist = obj.get("fairway_buffer_dist")

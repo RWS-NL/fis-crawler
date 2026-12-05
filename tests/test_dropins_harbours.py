@@ -148,3 +148,66 @@ def test_dropins_graph_integrates_interior_and_endpoint_harbours(tmp_path):
     health = GraphValidator(nx.Graph(G)).check_harbours()
     assert health["status"] == "PASS"
     assert health["total_harbours"] == 2
+
+
+def test_dropins_clusters_colocated_harbours_and_reads_canonical_code(tmp_path):
+    sections = _two_section_df()
+    # Two harbours share the exact same interior projection on section 1, and use
+    # normalized lowercase 'code' without an explicit UnLocationCode.
+    harbours_gdf = gpd.GeoDataFrame(
+        [
+            {
+                "id": 31,
+                "name": "North Basin",
+                "FairwaySectionId": 1,
+                "route_id": 500,
+                "route_km_begin": 0.69,
+                "code": "NLDOR0001",
+                "geometry": Point(5.01, 52.001),
+            },
+            {
+                "id": 32,
+                "name": "South Basin",
+                "FairwaySectionId": 1,
+                "route_id": 500,
+                "route_km_begin": 0.69,
+                "code": "NLDOR0002",
+                "geometry": Point(5.01, 51.999),
+            },
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    harbours = prepare_harbour_dropins(harbours_gdf, sections)
+
+    out_dir = tmp_path / "dropins_clustered"
+    build_integrated_dropins_graph(
+        lock_complexes=[],
+        bridge_complexes=[],
+        terminals=[],
+        berths=[],
+        sections=sections,
+        _openings=pd.DataFrame(),
+        output_dir=out_dir,
+        mode="detailed",
+        include_berths=False,
+        harbours=harbours,
+        include_harbours=True,
+    )
+
+    with open(out_dir / "graph.pickle", "rb") as f:
+        G = pickle.load(f)
+
+    import networkx as nx
+
+    assert nx.is_connected(G)
+    assert G.has_edge("harbour_31", "harbour_31_connection")
+    assert G.has_edge("harbour_32", "harbour_31_connection")
+    assert not G.has_node("harbour_32_connection")
+    assert G.nodes["harbour_31"]["isrs_id"] == "NLDOR0001"
+    assert G.nodes["harbour_31"]["locode"] == "NLDOR"
+    assert G.nodes["harbour_32"]["locode"] == "NLDOR"
+
+    health = GraphValidator(nx.Graph(G)).check_harbours()
+    assert health["status"] == "PASS"
+    assert health["total_harbours"] == 2
