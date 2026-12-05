@@ -474,6 +474,8 @@ class GraphValidator:
             kb = ed.get("route_km_begin", ed.get("RouteKmBegin"))
             ke = ed.get("route_km_end", ed.get("RouteKmEnd"))
             if kb is not None and ke is not None:
+                # Section km values can run in reverse route direction (begin > end),
+                # so normalize to an ordered (min, max) interval before checking bounds.
                 fairway_ranges.append(
                     (min(float(kb), float(ke)), max(float(kb), float(ke)))
                 )

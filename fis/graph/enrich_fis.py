@@ -647,8 +647,10 @@ def _km_range_for_row(row) -> tuple[float, float] | None:
     e = row.get("route_km_end", row.get("RouteKmEnd"))
     if b is None or e is None or pd.isna(b) or pd.isna(e):
         return None
+    # Normalize reversed sections (where RouteKmBegin > RouteKmEnd) into (lo, hi).
     fb, fe = float(b), float(e)
-    return (min(fb, fe), max(fb, fe))
+    km_range = (min(fb, fe), max(fb, fe))
+    return km_range
 
 
 def _resolve_edge_key(
