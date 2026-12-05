@@ -172,7 +172,18 @@ def _slice_section_with_dropins(
     line_rd = line_rd_series.to_crs(projected_crs).iloc[0]
 
     splicer = FairwaySplicer(line_rd)
-    cuts = _generate_structure_cuts(line_rd, visible_dropins, projected_crs, mode=mode)
+    cuts = _generate_structure_cuts(
+        line_rd,
+        visible_dropins,
+        projected_crs,
+        mode=mode,
+        line_geom=line_geom,
+        start_junc=sec.get("StartJunctionId"),
+        end_junc=sec.get("EndJunctionId"),
+    )
+    if not cuts:
+        _handle_clear_section(all_features, sec)
+        return
     segments = splicer.splice(cuts)
 
     for i, segment in enumerate(segments):
@@ -225,7 +236,7 @@ def _determine_source_node(
     if segment.source_structure_id:
         dtype, did = segment.source_structure_id.split("_", 1)
         did = utils.stringify_id(did)
-        if dtype in ("terminal", "berth"):
+        if dtype in ("terminal", "berth", "harbour"):
             node = f"{dtype}_{did}_connection"
             _assign_geom_wkt(
                 dropins,
@@ -249,7 +260,7 @@ def _determine_target_node(
     if segment.target_structure_id:
         dtype, did = segment.target_structure_id.split("_", 1)
         did = utils.stringify_id(did)
-        if dtype in ("terminal", "berth"):
+        if dtype in ("terminal", "berth", "harbour"):
             node = f"{dtype}_{did}_connection"
             _assign_geom_wkt(
                 dropins,
@@ -266,7 +277,13 @@ def _determine_target_node(
 
 
 def _generate_structure_cuts(
-    line_rd: Any, dropins_on_sec: List[Dict], projected_crs: str, mode: str = "detailed"
+    line_rd: Any,
+    dropins_on_sec: List[Dict],
+    projected_crs: str,
+    mode: str = "detailed",
+    line_geom: Any = None,
+    start_junc: Any = None,
+    end_junc: Any = None,
 ) -> List[StructureCut]:
     cuts = []
     for dropin in dropins_on_sec:
@@ -286,6 +303,21 @@ def _generate_structure_cuts(
             geom_rd = geom_rd.centroid
 
         dist = line_rd.project(geom_rd)
+        if dropin["type"] == "harbour" and line_geom is not None:
+            obj["fairway_line_wkt"] = line_geom.wkt
+            # Harbours near a section endpoint attach directly to the existing junction
+            # instead of splicing a zero-length segment into the fairway.
+            if dist < settings.HARBOUR_JUNCTION_SNAP_M and pd.notna(start_junc):
+                obj["connection_node_id"] = utils.stringify_id(start_junc)
+                obj["connection_geometry"] = Point(line_geom.coords[0]).wkt
+                continue
+            if dist > line_rd.length - settings.HARBOUR_JUNCTION_SNAP_M and pd.notna(
+                end_junc
+            ):
+                obj["connection_node_id"] = utils.stringify_id(end_junc)
+                obj["connection_geometry"] = Point(line_geom.coords[-1]).wkt
+                continue
+
         if dropin["type"] == "lock":
             buffer_dist = obj.get("fairway_buffer_dist")
             if buffer_dist is None or mode == "simplified":
@@ -301,7 +333,7 @@ def _generate_structure_cuts(
                     if mode == "simplified"
                     else (max_len / 2.0) + settings.DETAILED_LOCK_SPLICING_BUFFER_M
                 )
-        elif dropin["type"] in ("terminal", "berth"):
+        elif dropin["type"] in ("terminal", "berth", "harbour"):
             buffer_dist = 0.0
         else:
             buffer_dist = settings.BRIDGE_SPLICING_BUFFER_M
