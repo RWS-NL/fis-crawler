@@ -896,7 +896,7 @@ def _check_and_retarget_stale_section(
             )
             h_dict["_resolved_section_id"] = new_sid
             h_dict["_resolution_method"] = "route_km_fallback"
-            return {
+            discrepancy = {
                 "_retargeted_edge_key": new_key,
                 "harbour_id": raw_id_str,
                 "name": h_name,
@@ -910,8 +910,9 @@ def _check_and_retarget_stale_section(
                     f"on route {route_id}"
                 ),
             }
+            return discrepancy
 
-    return {
+    discrepancy = {
         "harbour_id": raw_id_str,
         "name": h_name,
         "issue_type": "km_out_of_range",
@@ -924,6 +925,7 @@ def _check_and_retarget_stale_section(
             f"on route {route_id}; kept FairwaySectionId"
         ),
     }
+    return discrepancy
 
 
 def integrate_harbours(
