@@ -143,9 +143,9 @@ def test_dropins_graph_integrates_interior_and_endpoint_harbours(tmp_path):
 
     import networkx as nx
 
+    assert not isinstance(G, nx.MultiGraph)
     assert nx.is_connected(G)
-    # GraphValidator expects a simple Graph (dropins exports MultiGraph).
-    health = GraphValidator(nx.Graph(G)).check_harbours()
+    health = GraphValidator(G).check_harbours()
     assert health["status"] == "PASS"
     assert health["total_harbours"] == 2
 
@@ -200,6 +200,7 @@ def test_dropins_clusters_colocated_harbours_and_reads_canonical_code(tmp_path):
 
     import networkx as nx
 
+    assert not isinstance(G, nx.MultiGraph)
     assert nx.is_connected(G)
     assert G.has_edge("harbour_31", "harbour_31_connection")
     assert G.has_edge("harbour_32", "harbour_31_connection")
@@ -208,6 +209,60 @@ def test_dropins_clusters_colocated_harbours_and_reads_canonical_code(tmp_path):
     assert G.nodes["harbour_31"]["locode"] == "NLDOR"
     assert G.nodes["harbour_32"]["locode"] == "NLDOR"
 
-    health = GraphValidator(nx.Graph(G)).check_harbours()
+    health = GraphValidator(G).check_harbours()
     assert health["status"] == "PASS"
     assert health["total_harbours"] == 2
+
+
+def test_dropins_simple_graph_preserves_parallel_sections(tmp_path):
+    p1, p2 = Point(5.0, 52.0), Point(5.02, 52.0)
+    # Two distinct parallel sections share the exact same StartJunctionId/EndJunctionId.
+    sections = gpd.GeoDataFrame(
+        [
+            {
+                "id": "10",
+                "Id": 10,
+                "StartJunctionId": 100,
+                "EndJunctionId": 200,
+                "geometry": LineString([p1, Point(5.01, 52.002), p2]),
+            },
+            {
+                "id": "11",
+                "Id": 11,
+                "StartJunctionId": 100,
+                "EndJunctionId": 200,
+                "geometry": LineString([p1, Point(5.01, 51.998), p2]),
+            },
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+
+    out_dir = tmp_path / "dropins_parallel"
+    build_integrated_dropins_graph(
+        lock_complexes=[],
+        bridge_complexes=[],
+        terminals=[],
+        berths=[],
+        sections=sections,
+        _openings=pd.DataFrame(),
+        output_dir=out_dir,
+        mode="detailed",
+        include_berths=False,
+        harbours=[],
+        include_harbours=False,
+    )
+
+    with open(out_dir / "graph.pickle", "rb") as f:
+        G = pickle.load(f)
+
+    import networkx as nx
+
+    assert not isinstance(G, nx.MultiGraph)
+    # Section 10 stays direct (100, 200); section 11 is split via an intermediate node.
+    assert G.has_edge("100", "200")
+    assert G.edges["100", "200"]["section_id"] == "10"
+    assert G.number_of_edges() == 3
+    edges_gdf = gpd.read_parquet(out_dir / "edges.geoparquet")
+    assert len(edges_gdf) == 3
+    assert set(edges_gdf["section_id"]) == {"10", "11"}
