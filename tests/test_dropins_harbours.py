@@ -266,3 +266,76 @@ def test_dropins_simple_graph_preserves_parallel_sections(tmp_path):
     edges_gdf = gpd.read_parquet(out_dir / "edges.geoparquet")
     assert len(edges_gdf) == 3
     assert set(edges_gdf["section_id"]) == {"10", "11"}
+
+
+def test_dropins_splices_onto_base_graph_preserving_enriched_attrs(tmp_path):
+    import networkx as nx
+
+    p1, p2, p3 = Point(5.0, 52.0), Point(5.02, 52.0), Point(5.04, 52.0)
+    base = nx.Graph()
+    base.add_node("FIS_100", geometry=p1, data_source="FIS")
+    base.add_node("FIS_200", geometry=p2, data_source="FIS")
+    base.add_node("EURIS_DE_1", geometry=p3, data_source="EURIS")
+    base.add_edge(
+        "FIS_100",
+        "FIS_200",
+        fis_id="1",
+        cemt_class="IV",
+        calspeed_up=12.0,
+        data_source="FIS",
+        geometry=LineString([p1, p2]),
+    )
+    base.add_edge(
+        "FIS_200",
+        "EURIS_DE_1",
+        code="virtual_EURIS_DE_1_FIS_200",
+        data_source="BORDER",
+        geometry=LineString([p2, p3]),
+    )
+
+    sections = _two_section_df()
+    harbours_gdf = gpd.GeoDataFrame(
+        [
+            {
+                "Id": 10,
+                "Name": "Base Graph Harbour",
+                "FairwaySectionId": 1,
+                "RouteId": 500,
+                "RouteKmBegin": 0.69,
+                "Code": "NLRTM0001",
+                "geometry": Point(5.01, 52.001),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    harbours = prepare_harbour_dropins(harbours_gdf, sections)
+
+    out_dir = tmp_path / "dropins_base"
+    build_integrated_dropins_graph(
+        lock_complexes=[],
+        bridge_complexes=[],
+        terminals=[],
+        berths=[],
+        sections=sections,
+        _openings=pd.DataFrame(),
+        output_dir=out_dir,
+        mode="detailed",
+        include_berths=False,
+        harbours=harbours,
+        include_harbours=True,
+        base_graph=base,
+    )
+
+    with open(out_dir / "graph.pickle", "rb") as f:
+        G = pickle.load(f)
+
+    assert nx.is_connected(G)
+    assert G.has_edge("FIS_200", "EURIS_DE_1")
+    assert G.edges["FIS_200", "EURIS_DE_1"]["data_source"] == "BORDER"
+    assert not G.has_edge("FIS_100", "FIS_200")
+    assert G.has_edge("FIS_100", "harbour_10_connection")
+    assert G.has_edge("harbour_10_connection", "FIS_200")
+    assert G.edges["FIS_100", "harbour_10_connection"]["cemt_class"] == "IV"
+    assert G.edges["harbour_10_connection", "FIS_200"]["calspeed_up"] == 12.0
+    assert G.has_edge("harbour_10", "harbour_10_connection")

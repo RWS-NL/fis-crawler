@@ -177,6 +177,82 @@ def export_graph(
     )
 
 
+def export_spliced_graph(
+    graph,
+    lock_complexes: List[Dict],
+    bridge_complexes: List[Dict],
+    terminals: List[Dict],
+    berths: List[Dict],
+    output_dir: pathlib.Path,
+    harbours: List[Dict] = None,
+):
+    """Export an existing NetworkX graph spliced with drop-ins to pickle and GeoParquet/GeoJSON."""
+    from shapely import wkt
+    from shapely.geometry import LineString, Point
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with open(output_dir / "graph.pickle", "wb") as f:
+        pickle.dump(graph, f)
+
+    node_rows = []
+    for nid, attrs in graph.nodes(data=True):
+        geom = attrs.get("geometry")
+        if geom is None and attrs.get("geometry_wkt"):
+            geom = wkt.loads(attrs["geometry_wkt"])
+        if geom is None:
+            geom = Point(0, 0)
+        row = {
+            k: v
+            for k, v in attrs.items()
+            if k not in ("geometry", "geometry_wkt") and not isinstance(v, (dict, list))
+        }
+        row["id"] = nid
+        row["geometry"] = geom
+        node_rows.append(row)
+
+    edge_rows = []
+    for u, v, attrs in graph.edges(data=True):
+        geom = attrs.get("geometry")
+        if geom is None and attrs.get("geometry_wkt"):
+            geom = wkt.loads(attrs["geometry_wkt"])
+        if geom is None:
+            geom = LineString()
+        row = {
+            k: val
+            for k, val in attrs.items()
+            if k not in ("geometry", "geometry_wkt")
+            and not isinstance(val, (dict, list))
+        }
+        row["source_node"] = u
+        row["target_node"] = v
+        row["geometry"] = geom
+        edge_rows.append(row)
+
+    nodes_gdf = gpd.GeoDataFrame(node_rows, geometry="geometry", crs="EPSG:4326")
+    edges_gdf = gpd.GeoDataFrame(edge_rows, geometry="geometry", crs="EPSG:4326")
+
+    # Coerce mixed-type object columns (e.g. bool + float/NaN like vplnpoint) to string
+    # so pyarrow GeoParquet serialization never fails on heterogeneous scalar types.
+    for gdf in (nodes_gdf, edges_gdf):
+        for col in gdf.columns:
+            if col == "geometry" or gdf[col].dtype != "object":
+                continue
+            types = {type(v) for v in gdf[col].dropna()}
+            if len(types) > 1:
+                gdf[col] = gdf[col].apply(lambda v: None if pd.isna(v) else str(v))
+
+    _export_dataframes(
+        lock_complexes,
+        bridge_complexes,
+        terminals,
+        berths,
+        nodes_gdf,
+        edges_gdf,
+        output_dir,
+        harbours=harbours or [],
+    )
+
+
 def _split_parallel_edges(
     nodes_gdf: gpd.GeoDataFrame, edges_gdf: gpd.GeoDataFrame
 ) -> Tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:

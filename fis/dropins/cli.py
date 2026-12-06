@@ -57,6 +57,12 @@ def dropins_cli():
     default="fis",
     help="Data source to use for schematization. 'fis' (default) uses Dutch FIS/DISK data; 'euris' uses European data.",
 )
+@click.option(
+    "--base-graph",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default=None,
+    help="Optional enriched/merged graph.pickle to splice drop-ins into, preserving enriched attributes and border links.",
+)
 def schematize(
     export_dir,
     disk_dir,
@@ -66,6 +72,7 @@ def schematize(
     include_berths,
     include_harbours,
     source,
+    base_graph,
 ):
     """Integrate locks and bridges into fairways globally."""
     bbox_tuple = None
@@ -109,6 +116,13 @@ def schematize(
 
             harbours = load_harbour_dropins(export_dir, sections, bbox=bbox_tuple)
 
+    loaded_base_graph = None
+    if base_graph is not None:
+        import pickle
+
+        with open(base_graph, "rb") as f:
+            loaded_base_graph = pickle.load(f)
+
     build_integrated_dropins_graph(
         lock_complexes,
         bridge_complexes,
@@ -121,4 +135,5 @@ def schematize(
         include_berths=include_berths,
         harbours=harbours,
         include_harbours=include_harbours,
+        base_graph=loaded_base_graph,
     )

@@ -15,6 +15,127 @@ logger = logging.getLogger(__name__)
 geod = Geod(ellps="WGS84")
 
 
+def splice_graph_with_dropins(
+    base_graph: Any,
+    dropins_by_section: Dict[Any, List[Dict]],
+    embedded_bridges: Dict[str, Dict],
+    mode: str = "detailed",
+) -> Any:
+    """Splice drop-in structures directly into an existing enriched/merged NetworkX graph.
+
+    Only edges whose section ID appears in ``dropins_by_section`` are spliced;
+    all untouched edges, border connectors, and enriched attributes
+    (``cemt_class``, ``calspeed_*``, ``dim_*``, ``route_km_*``, ``fis_id``,
+    ``code``) are preserved on the resulting fairway segments.
+    """
+    graph = base_graph.copy()
+    embedded_ids = {str(k) for k in embedded_bridges.keys()}
+    projected_crs = settings.PROJECTED_CRS
+
+    # Index graph edges by any section identifier used in FIS, enriched, or EURIS graphs.
+    edge_by_sec_id: Dict[str, Tuple[Any, Any]] = {}
+    for u, v, d in graph.edges(data=True):
+        for key_col in ("fis_id", "id", "Id", "code", "section_id"):
+            val = d.get(key_col)
+            if val is not None:
+                edge_by_sec_id.setdefault(utils.stringify_id(val), (u, v))
+
+    for sid, dropins_on_sec in dropins_by_section.items():
+        edge_key = edge_by_sec_id.get(utils.stringify_id(sid))
+        if edge_key is None:
+            continue
+
+        u, v = edge_key
+        if not graph.has_edge(u, v):
+            continue
+        edge_attrs = dict(graph[u][v])
+        line_geom = edge_attrs.get("geometry")
+        if line_geom is None and edge_attrs.get("geometry_wkt"):
+            line_geom = wkt.loads(edge_attrs["geometry_wkt"])
+        if line_geom is None or line_geom.geom_type != "LineString":
+            continue
+
+        # Orient (u, v) to match line_geom direction so Start/End snapping is consistent.
+        u_geom = graph.nodes[u].get("geometry")
+        if u_geom is None and graph.nodes[u].get("geometry_wkt"):
+            u_geom = wkt.loads(graph.nodes[u]["geometry_wkt"])
+        if u_geom is not None and hasattr(u_geom, "x"):
+            p_u = Point(u_geom.x, u_geom.y)
+            if p_u.distance(Point(line_geom.coords[0])) > p_u.distance(
+                Point(line_geom.coords[-1])
+            ):
+                u, v = v, u
+
+        visible_dropins = [
+            d
+            for d in dropins_on_sec
+            if mode == "simplified" or not _is_embedded(d, embedded_ids)
+        ]
+        if not visible_dropins:
+            continue
+
+        line_rd = (
+            gpd.GeoSeries([line_geom], crs="EPSG:4326").to_crs(projected_crs).iloc[0]
+        )
+        cuts = _generate_structure_cuts(
+            line_rd,
+            visible_dropins,
+            projected_crs,
+            mode=mode,
+            line_geom=line_geom,
+            start_junc=u,
+            end_junc=v,
+        )
+        if not cuts:
+            continue
+
+        segments = FairwaySplicer(line_rd).splice(cuts)
+        graph.remove_edge(u, v)
+
+        for segment in segments:
+            seg_4326 = (
+                gpd.GeoSeries([segment.geometry], crs=projected_crs)
+                .to_crs("EPSG:4326")
+                .iloc[0]
+            )
+            source_node, is_start_junc = _determine_source_node(
+                segment, u, dropins_on_sec, seg_4326
+            )
+            target_node, is_end_junc = _determine_target_node(
+                segment, v, dropins_on_sec, seg_4326
+            )
+            seg_attrs = edge_attrs.copy()
+            seg_attrs["geometry"] = seg_4326
+            seg_attrs["geometry_wkt"] = seg_4326.wkt
+            seg_attrs["length_m"] = geod.geometry_length(seg_4326)
+            seg_attrs["segment_type"] = (
+                "clear" if is_start_junc and is_end_junc else "approach_or_exit"
+            )
+            if source_node not in graph:
+                graph.add_node(
+                    source_node,
+                    id=source_node,
+                    node_id=source_node,
+                    node_type="junction",
+                    feature_type="node",
+                    geometry=Point(seg_4326.coords[0]),
+                    geometry_wkt=Point(seg_4326.coords[0]).wkt,
+                )
+            if target_node not in graph:
+                graph.add_node(
+                    target_node,
+                    id=target_node,
+                    node_id=target_node,
+                    node_type="junction",
+                    feature_type="node",
+                    geometry=Point(seg_4326.coords[-1]),
+                    geometry_wkt=Point(seg_4326.coords[-1]).wkt,
+                )
+            graph.add_edge(source_node, target_node, **seg_attrs)
+
+    return graph
+
+
 def splice_fairways(
     sections: pd.DataFrame,
     dropins_by_section: Dict[Any, List[Dict]],

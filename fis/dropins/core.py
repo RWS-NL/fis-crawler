@@ -4,9 +4,9 @@ from typing import List, Dict, Any
 
 import pandas as pd
 
-from fis.dropins.io import export_graph
+from fis.dropins.io import export_graph, export_spliced_graph
 from fis.dropins.embedded import identify_embedded_structures, inject_embedded_bridges
-from fis.dropins.splicing import splice_fairways
+from fis.dropins.splicing import splice_fairways, splice_graph_with_dropins
 from fis.dropins.graph import generate_simplified_passages
 from fis.dropins.terminals import generate_terminal_graph_features
 from fis.dropins.berths import generate_berth_graph_features
@@ -31,10 +31,12 @@ def build_integrated_dropins_graph(
     include_berths=False,
     harbours: List[Dict] = None,
     include_harbours=True,
+    base_graph: Any = None,
 ):
     """
     Main orchestrator to build the completely integrated Drop-ins graph.
-    Expects all drop-in data and fairway sections to be provided in canonical format.
+    When ``base_graph`` is provided, splices drop-ins directly into that
+    enriched/merged graph instead of rebuilding fairway segments from raw sections.
     """
     active_harbours = harbours if (include_harbours and harbours) else []
     embedded_bridges = identify_embedded_structures(lock_complexes, bridge_complexes)
@@ -45,9 +47,16 @@ def build_integrated_dropins_graph(
         berths if include_berths else [],
         active_harbours,
     )
-    all_features = splice_fairways(
-        sections, dropins_by_section, embedded_bridges, mode=mode
-    )
+    if base_graph is not None:
+        spliced_graph = splice_graph_with_dropins(
+            base_graph, dropins_by_section, embedded_bridges, mode=mode
+        )
+        all_features: List[Dict] = []
+    else:
+        spliced_graph = None
+        all_features = splice_fairways(
+            sections, dropins_by_section, embedded_bridges, mode=mode
+        )
 
     # Determine which complexes to detail and which to simplify based on mode
     detailed_locks = lock_complexes if mode == "detailed" else []
@@ -90,16 +99,60 @@ def build_integrated_dropins_graph(
             all_features, lock_complexes, bridge_complexes, embedded_bridges
         )
 
-    export_graph(
-        all_features,
-        lock_complexes,
-        bridge_complexes,
-        terminals,
-        berths if include_berths else [],
-        output_dir,
-        harbours=active_harbours,
-    )
+    if spliced_graph is not None:
+        _merge_features_into_graph(spliced_graph, all_features)
+        export_spliced_graph(
+            spliced_graph,
+            lock_complexes,
+            bridge_complexes,
+            terminals,
+            berths if include_berths else [],
+            output_dir,
+            harbours=active_harbours,
+        )
+    else:
+        export_graph(
+            all_features,
+            lock_complexes,
+            bridge_complexes,
+            terminals,
+            berths if include_berths else [],
+            output_dir,
+            harbours=active_harbours,
+        )
     logger.info("Done! Exported integrated dropins graph to %s", output_dir)
+
+
+def _merge_features_into_graph(graph: Any, features: List[Dict]) -> None:
+    """Insert generated drop-in GeoJSON node/edge features into an existing NetworkX graph."""
+    from shapely.geometry import shape
+
+    for feat in features:
+        props = feat["properties"]
+        geom = shape(feat["geometry"]) if feat.get("geometry") else None
+        if geom is None:
+            continue
+        ftype = props.get("feature_type")
+        if ftype == "node":
+            nid = props["id"]
+            if nid not in graph:
+                node_attrs = {k: v for k, v in props.items()}
+                node_attrs["geometry"] = geom
+                node_attrs["geometry_wkt"] = geom.wkt
+                graph.add_node(nid, **node_attrs)
+        elif ftype == "fairway_segment":
+            u = props.get("source_node")
+            v = props.get("target_node")
+            if u is None or v is None:
+                continue
+            edge_attrs = {
+                k: val
+                for k, val in props.items()
+                if k not in ("source_node", "target_node")
+            }
+            edge_attrs["geometry"] = geom
+            edge_attrs["geometry_wkt"] = geom.wkt
+            graph.add_edge(u, v, **edge_attrs)
 
 
 def _map_dropins_to_sections(
