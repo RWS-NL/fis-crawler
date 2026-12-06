@@ -108,6 +108,8 @@ The nodes and edges it generates replace the corresponding fairway stretch in th
 
 When `--base-graph` is passed (e.g. `output/merged-graph/graph.pickle`), `dropins schematize` splices structures directly onto that **base graph**—the enriched fairway network before local structures are cut in—preserving all enriched fairway attributes (`cemt_class`, speeds, depths, `route_km`) and `BORDER` connections across the spliced segments.
 
+![Base Graph vs. Drop-in Spliced Graph (Oranjesluizen, Amsterdam)](docs/images/base_graph_vs_spliced.png)
+
 ## Configuration & Parameters
 
 The behavior of the graph generation, structure splicing, and spatial matching is controlled by centralized parameters in `fis/settings.py`. These ensure consistent topology across the network.

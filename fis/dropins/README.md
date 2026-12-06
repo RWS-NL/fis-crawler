@@ -33,6 +33,8 @@ The **base graph** is the enriched fairway network (`fis-enriched/graph.pickle` 
 - **Without `--base-graph`:** `dropins schematize` builds a standalone graph from raw `section` geometries (without fairway enrichments or cross-border links).
 - **With `--base-graph`:** `dropins schematize` uses the enriched/merged graph as its base, splices only the sections that carry drop-ins, copies all enriched attributes onto the resulting `approach_or_exit` segments, and leaves all other edges and `BORDER` connections untouched. This lets you build the base graph once and derive either `simplified` (macroscopic assignment) or `detailed` (chamber-level simulation) networks on top of it.
 
+![Base Graph vs. Drop-in Spliced Graph (Oranjesluizen, Amsterdam)](../../docs/images/base_graph_vs_spliced.png)
+
 ## Output Files
 
 Located in `output/dropins-schematization/` (or user-defined):
