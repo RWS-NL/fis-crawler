@@ -101,10 +101,14 @@ flowchart TD
 | Schematize Dropins | `fis.cli dropins schematize --source {fis,euris}` | `output/dropins-{fis,euris}-{detailed,simplified}/` |
 | Merge | `fis.cli graph merge` | `output/merged-graph/` |
 
-### Drop-in Schematization (Locks and Bridges)
+### Drop-in Schematization (Locks, Bridges, Terminals, Berths, Harbours)
 
-The drop-in schematization step produces **drop-in replacement subgraphs** for the sections of the network that contain locks or bridges. It processes all structures simultaneously using a `FairwaySplicer` to guarantee that overlapping structures (e.g. a bridge physically sitting on top of a lock complex) are properly topologically connected.
+The drop-in schematization step produces **drop-in replacement subgraphs** for the sections of the network that contain locks, bridges, terminals, berths, or harbours. It processes all structures simultaneously using a `FairwaySplicer` to guarantee that overlapping structures (e.g. a bridge physically sitting on top of a lock complex) are properly topologically connected.
 The nodes and edges it generates replace the corresponding fairway stretch in the routing network, adding chamber-level routing and bridge passage constraints for discrete event simulation use cases.
+
+When `--base-graph` is passed (e.g. `output/merged-graph/graph.pickle`), `dropins schematize` splices structures directly onto that **base graph**—the enriched fairway network before local structures are cut in—preserving all enriched fairway attributes (`cemt_class`, speeds, depths, `route_km`) and `BORDER` connections across the spliced segments.
+
+![Base Graph vs. Drop-in Spliced Graph (Oranjesluizen, Amsterdam)](docs/images/base_graph_vs_spliced.png)
 
 ## Configuration & Parameters
 
