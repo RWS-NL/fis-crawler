@@ -1,5 +1,6 @@
 """Lock administrative collection CLI commands (Stage 3)."""
 
+import json
 import logging
 import pathlib
 
@@ -44,7 +45,10 @@ def schematize(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     result = collect_lock_complexes(data)
-    utils.dump_json_artifact(result, output_dir / "lock_complexes.json")
+    output_json = output_dir / "lock_complexes.json"
+    with open(output_json, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, cls=utils.NumpyEncoder)
+    logger.info("Saved lock complexes to %s", output_json)
 
     if not result:
         return

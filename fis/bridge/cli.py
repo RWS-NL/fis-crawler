@@ -1,5 +1,6 @@
 """Bridge administrative collection CLI commands (Stage 3)."""
 
+import json
 import logging
 import pathlib
 from typing import Dict, List
@@ -127,7 +128,10 @@ def schematize(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     result = collect_bridge_complexes(data)
-    utils.dump_json_artifact(result, output_dir / "bridge_complexes.json")
+    output_json = output_dir / "bridge_complexes.json"
+    with open(output_json, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, cls=utils.NumpyEncoder)
+    logger.info("Saved bridge complexes to %s", output_json)
 
     utils.save_gdf_outputs(build_bridges_gdf(result), output_dir, "bridge")
     utils.save_gdf_outputs(build_openings_gdf(result), output_dir, "opening")

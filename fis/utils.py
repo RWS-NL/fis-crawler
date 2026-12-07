@@ -545,22 +545,6 @@ class NumpyEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def dump_json_artifact(records: Any, path: pathlib.Path) -> pathlib.Path:
-    """Serialize ``records`` to ``path`` using ``NumpyEncoder``."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2, cls=NumpyEncoder)
-    logger.info("Saved JSON artifact to %s", path)
-    return path
-
-
-def load_json_artifact(path: pathlib.Path) -> Any:
-    """Load a JSON artifact from ``path``."""
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    return data
-
-
 def save_gdf_outputs(
     gdf: gpd.GeoDataFrame, output_dir: pathlib.Path, name: str
 ) -> None:

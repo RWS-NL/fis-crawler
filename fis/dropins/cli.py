@@ -1,3 +1,4 @@
+import json
 import click
 import pathlib
 import logging
@@ -61,8 +62,10 @@ def integrate(
     import pickle
     from fis.lock.core import load_data
 
-    admin_locks = utils.load_json_artifact(lock_json)
-    admin_bridges = utils.load_json_artifact(bridge_json)
+    with open(lock_json, "r", encoding="utf-8") as f:
+        admin_locks = json.load(f)
+    with open(bridge_json, "r", encoding="utf-8") as f:
+        admin_bridges = json.load(f)
     data = load_data(export_dir, disk_dir)
 
     loaded_base_graph = None
@@ -175,7 +178,8 @@ def schematize(
             from fis.dropins.io import df_to_wkt_records
             from fis.lock.core import _read_geo_or_parquet
 
-            stage4 = utils.load_json_artifact(integrated_json)
+            with open(integrated_json, "r", encoding="utf-8") as f:
+                stage4 = json.load(f)
             lock_complexes = stage4.get("locks", [])
             bridge_complexes = stage4.get("bridges", [])
             schema = utils.load_schema()

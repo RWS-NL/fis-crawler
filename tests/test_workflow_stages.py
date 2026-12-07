@@ -1,5 +1,6 @@
 """Tests for Stage 3 (administrative collection) and Stage 4 (graph/spatial integration)."""
 
+import json
 import pathlib
 import pickle
 
@@ -123,12 +124,16 @@ def test_stage3_administrative_collection_without_spatial_or_graph(tmp_path):
     assert admin_bridges[0]["openings"][0]["id"] == 5835
     assert "sections" not in admin_bridges[0]
 
-    lock_json = utils.dump_json_artifact(admin_locks, tmp_path / "lock_complexes.json")
-    bridge_json = utils.dump_json_artifact(
-        admin_bridges, tmp_path / "bridge_complexes.json"
-    )
-    reloaded_locks = utils.load_json_artifact(lock_json)
-    reloaded_bridges = utils.load_json_artifact(bridge_json)
+    lock_json = tmp_path / "lock_complexes.json"
+    bridge_json = tmp_path / "bridge_complexes.json"
+    with open(lock_json, "w", encoding="utf-8") as f:
+        json.dump(admin_locks, f, indent=2, cls=utils.NumpyEncoder)
+    with open(bridge_json, "w", encoding="utf-8") as f:
+        json.dump(admin_bridges, f, indent=2, cls=utils.NumpyEncoder)
+    with open(lock_json, "r", encoding="utf-8") as f:
+        reloaded_locks = json.load(f)
+    with open(bridge_json, "r", encoding="utf-8") as f:
+        reloaded_bridges = json.load(f)
     assert reloaded_locks[0]["id"] == "49032"
     assert len(reloaded_bridges[0]["openings"]) == 1
 

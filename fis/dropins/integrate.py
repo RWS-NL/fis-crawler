@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import pathlib
 from typing import Any, Dict, List, Optional
@@ -191,7 +192,10 @@ def integrate_complexes(
 
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
-        utils.dump_json_artifact(payload, output_dir / "integrated_complexes.json")
+        output_json = output_dir / "integrated_complexes.json"
+        with open(output_json, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, cls=utils.NumpyEncoder)
+        logger.info("Saved integrated complexes to %s", output_json)
         utils.save_gdf_outputs(build_locks_gdf(enriched_locks), output_dir, "lock")
         utils.save_gdf_outputs(
             build_chambers_gdf(enriched_locks), output_dir, "chamber"
