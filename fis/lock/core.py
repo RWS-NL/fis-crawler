@@ -566,28 +566,143 @@ def _find_connected_sections_optimized(
     return sections_data, internal_sections, connected_fairways
 
 
-def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
+def _group_by_parent_id(df: pd.DataFrame) -> Dict[str, pd.DataFrame]:
+    """Pre-group a DataFrame by stringified ``parent_id`` for O(1) lookup."""
+    p_map: Dict[str, pd.DataFrame] = {}
+    if df is not None and not df.empty and "parent_id" in df.columns:
+        for pid, group in df.groupby("parent_id"):
+            p_map[stringify_id(pid)] = group
+    return p_map
+
+
+def _build_operating_times_map(operatingtimes: pd.DataFrame) -> Dict[str, Dict]:
+    """Index operating-times schedules by stringified ID."""
+    op_times_map: Dict[str, Dict] = {}
+    if operatingtimes is not None and not operatingtimes.empty:
+        for _, row in operatingtimes.iterrows():
+            if pd.notna(row["id"]):
+                op_id = stringify_id(row["id"])
+                op_times_map[op_id] = {
+                    "normal_schedules": to_python(row["normal_schedules"]) or [],
+                    "holiday_schedules": to_python(row["holiday_schedules"]) or [],
+                    "exception_schedules": to_python(row["exception_schedules"]) or [],
+                }
+    return op_times_map
+
+
+def collect_lock_complexes(data: Dict[str, Any]) -> List[Dict]:
+    """Stage 3: Pure administrative collection of locks, chambers, openings, and RIS/ISRS metadata.
+
+    Performs no graph traversal and no spatial matching against sections, fairways,
+    berths, or DISK geometries. Output is directly JSON-serializable.
     """
-    Group locks into complexes and enrich with ISRS, RIS, Fairway, Berth, Section, and DISK data.
-    """
-    locks = data["locks"]
+    locks_gdf = data["locks"]
     chambers = data["chambers"]
     subchambers = data["subchambers"]
     isrs = data["isrs"]
     ris_df = data["ris_df"]
+    operatingtimes = data["operatingtimes"]
+    bridges = data["bridges"]
+    openings = data["openings"]
+
+    if "isrs_code" in ris_df.columns:
+        ris_df = ris_df.drop_duplicates(subset=["isrs_code"]).set_index("isrs_code")
+
+    chambers_by_parent = _group_by_parent_id(chambers)
+    subchambers_by_parent = _group_by_parent_id(subchambers)
+    openings_by_parent = _group_by_parent_id(openings)
+    op_times_map = _build_operating_times_map(operatingtimes)
+
+    bridges_by_complex: Dict[Any, pd.DataFrame] = {}
+    if "related_building_complex_name" in bridges.columns:
+        for name, group in bridges.groupby("related_building_complex_name"):
+            bridges_by_complex[name] = group
+
+    admin_complexes: List[Dict] = []
+    for _, lock in tqdm(
+        locks_gdf.iterrows(),
+        total=len(locks_gdf),
+        desc="Collecting locks (Stage 3)",
+        mininterval=2.0,
+    ):
+        lock_id = stringify_id(lock["id"])
+        lock_chambers = chambers_by_parent.get(
+            lock_id, pd.DataFrame(columns=chambers.columns)
+        )
+        lock_isrs_code = _resolve_isrs_code(lock, isrs)
+        ris_info = _resolve_ris_info(lock_isrs_code, ris_df)
+        openings_data = _resolve_openings_optimized(
+            lock, lock_chambers, bridges_by_complex, openings_by_parent, op_times_map
+        )
+
+        lock_attrs = sanitize_attrs(lock)
+        lock_op_times = None
+        if pd.notna(lock.get("operating_times_id")):
+            lock_op_times = op_times_map.get(stringify_id(lock["operating_times_id"]))
+
+        chamber_objs = _build_chamber_objects_optimized(
+            lock_chambers, {}, subchambers_by_parent, op_times_map
+        )
+        complex_obj = {
+            **lock_attrs,
+            "id": lock_id,
+            "name": lock["name"],
+            "isrs_code": lock_isrs_code,
+            **ris_info,
+            "operating_times": lock_op_times,
+            "openings": openings_data,
+            "locks": [
+                {
+                    "id": lock_id,
+                    "name": lock["name"],
+                    **lock_attrs,
+                    "operating_times": lock_op_times,
+                    "chambers": chamber_objs,
+                }
+            ],
+        }
+        admin_complexes.append(complex_obj)
+
+    return admin_complexes
+
+
+def _attach_chamber_routes(
+    chambers_list: List[Dict], chamber_routes: Dict[str, Any]
+) -> None:
+    """Populate ``route_geometry`` WKT on chamber dicts using split/merge points."""
+    if "split_point" not in chamber_routes or "merge_point" not in chamber_routes:
+        return
+    split_pt = chamber_routes["split_point"]
+    merge_pt = chamber_routes["merge_point"]
+    for ch in chambers_list:
+        raw_geom = ch.get("geometry")
+        if not raw_geom:
+            continue
+        ch_geom = wkt.loads(raw_geom) if isinstance(raw_geom, str) else raw_geom
+        route = LineString([split_pt, ch_geom.centroid, merge_pt])
+        ch["route_geometry"] = route.wkt
+
+
+def enrich_lock_complexes_spatial(
+    admin_complexes: List[Dict],
+    data: Dict[str, Any],
+    network_graph=None,
+) -> List[Dict]:
+    """Stage 4 enrichment: attach fairway, section, berth, DISK, and orientation data."""
+    locks_gdf = data["locks"]
+    chambers = data["chambers"]
     fairways = data["fairways"]
-    berths = data["berths"]
-    sections = data["sections"]
+    berths_gdf = data["berths"]
+    sections_gdf = data["sections"]
     disk_locks = data["disk_locks"]
+    disk_bridges = data["disk_bridges"]
     aimedlevel = data.get("aimedlevel")
 
-    # Project streefpeil (m NAP) onto the fis-graph edges once, up front, so the
-    # per-complex boven/beneden resolution below can walk the graph and find it.
-    # Defensive: a missing aimedlevel export or graph should not break schematize().
     if network_graph is not None and aimedlevel is not None:
-        graph_levels.enrich_edges_with_streefpeil(network_graph, sections, aimedlevel)
+        graph_levels.enrich_edges_with_streefpeil(
+            network_graph, sections_gdf, aimedlevel
+        )
 
-    # Filter out ignored/historical DISK locks based on configuration mappings
     mappings = utils.load_lock_bridge_mappings()
     ignored_locks = mappings.get("ignored_disk_locks", {})
     if not disk_locks.empty and ignored_locks:
@@ -595,24 +710,10 @@ def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
         initial_count = len(disk_locks)
         disk_locks = disk_locks[~disk_locks["id"].astype(str).isin(ignored_ids)]
         logger.info(
-            "Filtered out %d historical/deactivated DISK locks in group_complexes from configuration",
+            "Filtered out %d historical/deactivated DISK locks in enrich_lock_complexes_spatial",
             initial_count - len(disk_locks),
         )
-    disk_bridges = data["disk_bridges"]
-    operatingtimes = data["operatingtimes"]
-    bridges = data["bridges"]
-    openings = data["openings"]
-    complexes = []
 
-    # Expect GeoDataFrames at this stage
-    locks_gdf = locks
-    berths_gdf = berths
-    sections_gdf = sections
-
-    # Pre-pass: collect every lock's own fairway start/end junctions up front, so
-    # the boven/beneden graph walk (below) can treat every OTHER lock's junctions
-    # as a barrier and stop there, instead of crossing straight through a
-    # neighbouring lock's own pand — see fis.lock.orientation.walk_to_streefpeil.
     all_lock_junctions = set()
     for _, lock_row in locks_gdf.iterrows():
         if pd.isna(lock_row.get("fairway_id")):
@@ -624,81 +725,42 @@ def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
             if j is not None:
                 all_lock_junctions.add(int(j))
 
-    # Ensure RIS Index is indexed for fast lookup
-    if "isrs_code" in ris_df.columns:
-        ris_df = ris_df.drop_duplicates(subset=["isrs_code"]).set_index("isrs_code")
-
-    # Pre-group components for O(1) loop lookup
-    def get_parent_map(df):
-        p_map = {}
-        if "parent_id" in df.columns:
-            for pid, group in df.groupby("parent_id"):
-                p_map[stringify_id(pid)] = group
-        return p_map
-
-    chambers_by_parent = get_parent_map(chambers)
-    subchambers_by_parent = get_parent_map(subchambers)
-    openings_by_parent = get_parent_map(openings)
-
-    bridges_by_complex = {}
-    if "related_building_complex_name" in bridges.columns:
-        for name, group in bridges.groupby("related_building_complex_name"):
-            bridges_by_complex[name] = group
-
-    # Pre-project DISK datasets for spatial joining
+    locks_by_id = {stringify_id(row["id"]): row for _, row in locks_gdf.iterrows()}
+    chambers_by_parent = _group_by_parent_id(chambers)
     disk_locks_rd = disk_locks.to_crs(settings.PROJECTED_CRS)
     disk_bridges_rd = disk_bridges.to_crs(settings.PROJECTED_CRS)
-
-    # Pre-project sections for spatial matching
     sections_rd = sections_gdf.to_crs(settings.PROJECTED_CRS)
 
-    # Pre-process operating times
-    op_times_map = {}
-    if not operatingtimes.empty:
-        for _, row in operatingtimes.iterrows():
-            if pd.notna(row["id"]):
-                op_id = stringify_id(row["id"])
-                op_times_map[op_id] = {
-                    "normal_schedules": to_python(row["normal_schedules"]) or [],
-                    "holiday_schedules": to_python(row["holiday_schedules"]) or [],
-                    "exception_schedules": to_python(row["exception_schedules"]) or [],
-                }
-
-    for idx, lock in tqdm(
-        locks_gdf.iterrows(),
-        total=len(locks_gdf),
-        desc="Processing locks",
+    enriched: List[Dict] = []
+    for admin in tqdm(
+        admin_complexes,
+        total=len(admin_complexes),
+        desc="Enriching locks (Stage 4)",
         mininterval=2.0,
     ):
-        lock_id_str = stringify_id(lock["id"])
+        lock_id = stringify_id(admin["id"])
+        lock_row = locks_by_id.get(lock_id)
+        if lock_row is None:
+            enriched.append(dict(admin))
+            continue
+
         lock_chambers = chambers_by_parent.get(
-            lock_id_str, pd.DataFrame(columns=chambers.columns)
+            lock_id, pd.DataFrame(columns=chambers.columns)
         )
-
-        lock_isrs_code = _resolve_isrs_code(lock, isrs)
-        ris_info = _resolve_ris_info(lock_isrs_code, ris_df)
-
-        # Resolve associated bridge openings FIRST to allow dynamic buffer calculation
-        openings_data = _resolve_openings_optimized(
-            lock, lock_chambers, bridges_by_complex, openings_by_parent, op_times_map
-        )
-
+        openings_data = admin.get("openings", [])
         fairway_data, chamber_routes = _resolve_fairway_data(
-            lock, lock_chambers, fairways, sections_gdf, openings_data=openings_data
+            lock_row, lock_chambers, fairways, sections_gdf, openings_data=openings_data
         )
-
         boven_beneden = orientation.resolve_boven_beneden(
             fairway_data,
             network_graph,
-            route_id=lock.get("route_id"),
+            route_id=lock_row.get("route_id"),
             other_lock_junctions=all_lock_junctions,
-            lock_name=lock.get("name"),
+            lock_name=lock_row.get("name"),
         )
-
-        logger.debug("  Checking connected fairways and sections...")
         sections_data, internal_sections, connected_fairways = (
             _find_connected_sections_optimized(
-                lock,
+                lock_row,
                 lock_chambers,
                 sections_gdf,
                 sections_rd,
@@ -706,12 +768,8 @@ def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
                 network_graph,
             )
         )
-
-        logger.debug(
-            "  Finding nearby berths (allowed fairways: %s)...", connected_fairways
-        )
         berths_data = utils.find_nearby_berths(
-            lock,
+            lock_row,
             berths_gdf,
             fairway_data.get("geometry_before_wkt"),
             fairway_data.get("geometry_after_wkt"),
@@ -719,13 +777,9 @@ def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
             disallowed_sections=list(internal_sections),
             sections_gdf=sections_gdf,
         )
-        logger.debug("  Found %d berths.", len(berths_data))
-
         matched_disk_locks, matched_disk_bridges = match_disk_objects(
-            lock, lock_chambers, disk_locks_rd, disk_bridges_rd
+            lock_row, lock_chambers, disk_locks_rd, disk_bridges_rd
         )
-
-        lock_attrs = sanitize_attrs(lock)
 
         disk_complex_id = None
         disk_complex_name = None
@@ -735,20 +789,14 @@ def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
                 disk_complex_name = dl.get("complex_naam")
                 break
 
-        # openings_data resolved earlier for fairway buffer calculation
-
-        lock_id = stringify_id(lock["id"])
-        lock_op_times = None
-        if pd.notna(lock["operating_times_id"]):
-            op_id = stringify_id(lock["operating_times_id"])
-            lock_op_times = op_times_map.get(op_id)
+        locks_copy = [dict(lk) for lk in admin.get("locks", [])]
+        for lk in locks_copy:
+            chs = [dict(ch) for ch in lk.get("chambers", [])]
+            _attach_chamber_routes(chs, chamber_routes)
+            lk["chambers"] = chs
 
         complex_obj = {
-            **lock_attrs,
-            "id": lock_id,
-            "name": lock["name"],
-            "isrs_code": lock_isrs_code,
-            **ris_info,
+            **admin,
             **fairway_data,
             "boven_beneden": boven_beneden,
             "berths": berths_data,
@@ -757,24 +805,17 @@ def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
             "disk_bridges": matched_disk_bridges,
             "disk_complex_id": disk_complex_id,
             "disk_complex_name": disk_complex_name,
-            "operating_times": lock_op_times,
-            "openings": openings_data,
-            "locks": [
-                {
-                    "id": lock_id,
-                    "name": lock["name"],
-                    **lock_attrs,
-                    "operating_times": lock_op_times,
-                    "chambers": _build_chamber_objects_optimized(
-                        lock_chambers,
-                        chamber_routes,
-                        subchambers_by_parent,
-                        op_times_map,
-                    ),
-                }
-            ],
+            "locks": locks_copy,
         }
+        enriched.append(complex_obj)
 
-        complexes.append(complex_obj)
+    return enriched
 
-    return complexes
+
+def group_complexes(data: Dict[str, Any], network_graph=None) -> List[Dict]:
+    """Group locks into complexes and enrich with ISRS, RIS, Fairway, Berth, Section, and DISK data."""
+    admin_complexes = collect_lock_complexes(data)
+    enriched = enrich_lock_complexes_spatial(
+        admin_complexes, data, network_graph=network_graph
+    )
+    return enriched

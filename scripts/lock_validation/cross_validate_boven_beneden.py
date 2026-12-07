@@ -16,8 +16,8 @@ from fis.lock.orientation import cross_validate_manual_levels
 
 logger = logging.getLogger(__name__)
 
-NODES_PATH = "output/lock-schematization/nodes.geoparquet"
-LOCK_PATH = "output/lock-schematization/lock.geoparquet"
+NODES_PATH = "output/lock-integration/nodes.geoparquet"
+LOCK_PATH = "output/lock-integration/lock.geoparquet"
 OUTPUT_CSV = "output/lock-schematization/boven_beneden_cross_validation.csv"
 
 

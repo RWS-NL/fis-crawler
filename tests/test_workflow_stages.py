@@ -1,0 +1,274 @@
+"""Tests for Stage 3 (administrative collection) and Stage 4 (graph/spatial integration)."""
+
+import pathlib
+import pickle
+
+from click.testing import CliRunner
+import geopandas as gpd
+import networkx as nx
+import pandas as pd
+from shapely.geometry import LineString, Point
+
+from fis import utils
+from fis.bridge.core import collect_bridge_complexes
+from fis.cli import cli
+from fis.dropins.integrate import integrate_complexes
+from fis.lock.core import collect_lock_complexes, load_data
+
+
+def _minimal_stage3_data():
+    locks = gpd.GeoDataFrame(
+        [
+            {
+                "id": 49032,
+                "name": "Sluis Weurt",
+                "isrs_id": 1,
+                "operating_times_id": None,
+                "fairway_id": None,
+                "section_id": None,
+                "related_building_complex_name": "Sluis Weurt",
+                "geometry": Point(5.82, 51.85),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    chambers = gpd.GeoDataFrame(
+        [
+            {
+                "id": 47538,
+                "parent_id": 49032,
+                "name": "Oostkolk",
+                "operating_times_id": None,
+                "dim_usable_length": 260.0,
+                "dim_structural_length": 260.0,
+                "dim_gate_width": 16.0,
+                "dim_structural_width": 16.0,
+                "geometry": Point(5.82, 51.85).buffer(0.0005),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    subchambers = gpd.GeoDataFrame(
+        columns=["id", "parent_id", "geometry"], crs="EPSG:4326"
+    )
+    isrs = pd.DataFrame([{"id": 1, "code": "NLNIJ001190970800118"}])
+    ris_df = pd.DataFrame(
+        [
+            {
+                "isrs_code": "NLNIJ001190970800118",
+                "name": "Sluis Weurt",
+                "function": "Lock",
+            }
+        ]
+    )
+    operatingtimes = pd.DataFrame(
+        columns=["id", "normal_schedules", "holiday_schedules", "exception_schedules"]
+    )
+    bridges = gpd.GeoDataFrame(
+        [
+            {
+                "id": 500,
+                "name": "Brug Weurt",
+                "related_building_complex_name": "Sluis Weurt",
+                "section_id": None,
+                "fairway_id": None,
+                "geometry": Point(5.82, 51.85),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    openings = gpd.GeoDataFrame(
+        [
+            {
+                "id": 5835,
+                "parent_id": 500,
+                "name": "Opening Oost",
+                "operating_times_id": None,
+                "geometry": Point(5.82, 51.85),
+            }
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    return {
+        "locks": locks,
+        "chambers": chambers,
+        "subchambers": subchambers,
+        "isrs": isrs,
+        "ris_df": ris_df,
+        "operatingtimes": operatingtimes,
+        "bridges": bridges,
+        "openings": openings,
+    }
+
+
+def test_stage3_administrative_collection_without_spatial_or_graph(tmp_path):
+    data = _minimal_stage3_data()
+    admin_locks = collect_lock_complexes(data)
+    admin_bridges = collect_bridge_complexes(data)
+
+    assert len(admin_locks) == 1
+    assert admin_locks[0]["id"] == "49032"
+    assert admin_locks[0]["isrs_code"] == "NLNIJ001190970800118"
+    assert "sections" not in admin_locks[0]
+    assert "boven_beneden" not in admin_locks[0]
+    assert admin_locks[0]["locks"][0]["chambers"][0]["id"] == "47538"
+
+    assert len(admin_bridges) == 1
+    assert admin_bridges[0]["openings"][0]["id"] == 5835
+    assert "sections" not in admin_bridges[0]
+
+    lock_json = utils.dump_json_artifact(admin_locks, tmp_path / "lock_complexes.json")
+    bridge_json = utils.dump_json_artifact(
+        admin_bridges, tmp_path / "bridge_complexes.json"
+    )
+    reloaded_locks = utils.load_json_artifact(lock_json)
+    reloaded_bridges = utils.load_json_artifact(bridge_json)
+    assert reloaded_locks[0]["id"] == "49032"
+    assert len(reloaded_bridges[0]["openings"]) == 1
+
+
+def test_stage4_integration_uses_domain_and_bridge_chamber_mappings(tmp_path):
+    data = _minimal_stage3_data()
+    data["fairways"] = gpd.GeoDataFrame(
+        columns=["id", "name", "geometry"], geometry="geometry", crs="EPSG:4326"
+    )
+    data["sections"] = gpd.GeoDataFrame(
+        columns=[
+            "id",
+            "name",
+            "fairway_id",
+            "start_junction_id",
+            "end_junction_id",
+            "dim_structural_length",
+            "geometry",
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    data["berths"] = gpd.GeoDataFrame(
+        columns=["id", "name", "geometry"], geometry="geometry", crs="EPSG:4326"
+    )
+    data["disk_locks"] = gpd.GeoDataFrame(
+        columns=["id", "complexid", "complex_naam", "geometry"],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    data["disk_bridges"] = gpd.GeoDataFrame(
+        columns=["id", "geometry"], geometry="geometry", crs="EPSG:4326"
+    )
+
+    G = nx.Graph()
+    G.add_node("FIS_8864666", geometry=Point(5.819, 51.855))
+    G.add_node("FIS_8865102", geometry=Point(5.821, 51.845))
+    G.add_edge(
+        "FIS_8864666",
+        "FIS_8865102",
+        geometry=LineString([(5.819, 51.855), (5.821, 51.845)]),
+    )
+
+    admin_locks = collect_lock_complexes(data)
+    admin_bridges = collect_bridge_complexes(data)
+    result = integrate_complexes(
+        admin_locks,
+        admin_bridges,
+        data,
+        base_graph=G,
+        output_dir=tmp_path / "integrated",
+    )
+
+    assert result["embedded_bridges"].get("5835") == "47538"
+    assert result["locks"][0]["domain"]["source"] == "override"
+    assert set(result["locks"][0]["domain"]["boundary_nodes"]) == {
+        "FIS_8864666",
+        "FIS_8865102",
+    }
+    assert (tmp_path / "integrated" / "integrated_complexes.json").exists()
+
+
+def test_cli_stage3_and_stage4_pipeline_on_test_subset(tmp_path):
+    export_dir = pathlib.Path("tests/data/fis-export")
+    disk_dir = pathlib.Path("tests/data/disk-export")
+    if not export_dir.exists() or not disk_dir.exists():
+        return
+
+    lock_dir = tmp_path / "lock-schematization"
+    bridge_dir = tmp_path / "bridge-schematization"
+    integ_dir = tmp_path / "lock-integration"
+
+    # Build a tiny base graph covering the test subset
+    data = load_data(export_dir, disk_dir)
+    G = nx.Graph()
+    for _, sec in data["sections"].iterrows():
+        sj = sec.get("start_junction_id")
+        ej = sec.get("end_junction_id")
+        if pd.notna(sj) and pd.notna(ej) and sec.geometry is not None:
+            u = f"FIS_{utils.stringify_id(sj)}"
+            v = f"FIS_{utils.stringify_id(ej)}"
+            coords = list(sec.geometry.coords)
+            G.add_node(u, geometry=Point(coords[0]))
+            G.add_node(v, geometry=Point(coords[-1]))
+            G.add_edge(
+                u, v, fis_id=utils.stringify_id(sec["id"]), geometry=sec.geometry
+            )
+    graph_path = tmp_path / "base_graph.pickle"
+    with open(graph_path, "wb") as f:
+        pickle.dump(G, f)
+
+    runner = CliRunner()
+    res1 = runner.invoke(
+        cli,
+        [
+            "lock",
+            "schematize",
+            "--export-dir",
+            str(export_dir),
+            "--disk-dir",
+            str(disk_dir),
+            "--output-dir",
+            str(lock_dir),
+        ],
+    )
+    assert res1.exit_code == 0, res1.output
+    assert (lock_dir / "lock_complexes.json").exists()
+
+    res2 = runner.invoke(
+        cli,
+        [
+            "bridge",
+            "schematize",
+            "--export-dir",
+            str(export_dir),
+            "--disk-dir",
+            str(disk_dir),
+            "--output-dir",
+            str(bridge_dir),
+        ],
+    )
+    assert res2.exit_code == 0, res2.output
+    assert (bridge_dir / "bridge_complexes.json").exists()
+
+    res3 = runner.invoke(
+        cli,
+        [
+            "dropins",
+            "integrate",
+            "--lock-json",
+            str(lock_dir / "lock_complexes.json"),
+            "--bridge-json",
+            str(bridge_dir / "bridge_complexes.json"),
+            "--export-dir",
+            str(export_dir),
+            "--disk-dir",
+            str(disk_dir),
+            "--base-graph",
+            str(graph_path),
+            "--output-dir",
+            str(integ_dir),
+        ],
+    )
+    assert res3.exit_code == 0, res3.output
+    assert (integ_dir / "integrated_complexes.json").exists()

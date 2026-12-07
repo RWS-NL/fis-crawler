@@ -1,3 +1,4 @@
+import json
 import logging
 import pathlib
 import tomllib
@@ -527,3 +528,57 @@ def find_chamber_doors(chamber_geom, split_point, merge_point):
     door_end = nearest_points(target_geom, merge_point)[0]
 
     return door_start, door_end
+
+
+class NumpyEncoder(json.JSONEncoder):
+    """JSON encoder supporting NumPy scalars and arrays."""
+
+    def default(self, obj):
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, np.floating):
+            return float(obj)
+        if isinstance(obj, np.bool_):
+            return bool(obj)
+        return super().default(obj)
+
+
+def dump_json_artifact(records: Any, path: pathlib.Path) -> pathlib.Path:
+    """Serialize ``records`` to ``path`` using ``NumpyEncoder``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2, cls=NumpyEncoder)
+    logger.info("Saved JSON artifact to %s", path)
+    return path
+
+
+def load_json_artifact(path: pathlib.Path) -> Any:
+    """Load a JSON artifact from ``path``."""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data
+
+
+def save_gdf_outputs(
+    gdf: gpd.GeoDataFrame, output_dir: pathlib.Path, name: str
+) -> None:
+    """Save a GeoDataFrame as both GeoJSON and GeoParquet with stringified IDs."""
+    if gdf is None or gdf.empty:
+        logger.warning(
+            "Output DataFrame for '%s' is empty or None. Skipping export.", name
+        )
+        return
+
+    schema = load_schema()
+    id_cols = schema.get("identifiers", {}).get("columns", [])
+    out_gdf = gdf.copy()
+    for col in id_cols:
+        if col in out_gdf.columns:
+            out_gdf[col] = out_gdf[col].apply(stringify_id)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_gdf.to_file(output_dir / f"{name}.geojson", driver="GeoJSON")
+    out_gdf.to_parquet(output_dir / f"{name}.geoparquet")
+    logger.info("Saved %d %s features to %s", len(out_gdf), name, output_dir)

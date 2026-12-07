@@ -2,7 +2,9 @@ import click
 import pathlib
 import logging
 
+from fis import utils
 from fis.dropins.core import build_integrated_dropins_graph
+from fis.dropins.integrate import integrate_complexes
 
 logger = logging.getLogger(__name__)
 
@@ -11,6 +13,70 @@ logger = logging.getLogger(__name__)
 def dropins_cli():
     """Tools for integrated drop-ins in FIS."""
     pass
+
+
+@dropins_cli.command()
+@click.option(
+    "--lock-json",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default="output/lock-schematization/lock_complexes.json",
+    help="Stage 3 administrative lock_complexes.json.",
+)
+@click.option(
+    "--bridge-json",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default="output/bridge-schematization/bridge_complexes.json",
+    help="Stage 3 administrative bridge_complexes.json.",
+)
+@click.option(
+    "--export-dir",
+    type=click.Path(exists=True, path_type=pathlib.Path),
+    default="output/fis-export",
+)
+@click.option(
+    "--disk-dir",
+    type=click.Path(path_type=pathlib.Path),
+    default="output/disk-export",
+)
+@click.option(
+    "--base-graph",
+    type=click.Path(dir_okay=False, path_type=pathlib.Path),
+    default="output/merged-graph/graph.pickle",
+    help="Base network graph pickle used for domain traversal and orientation.",
+)
+@click.option(
+    "--output-dir",
+    type=click.Path(path_type=pathlib.Path),
+    default="output/lock-integration",
+)
+def integrate(
+    lock_json: pathlib.Path,
+    bridge_json: pathlib.Path,
+    export_dir: pathlib.Path,
+    disk_dir: pathlib.Path,
+    base_graph: pathlib.Path,
+    output_dir: pathlib.Path,
+) -> None:
+    """Stage 4: Integrate Stage 3 lock/bridge JSONs with spatial data and base graph."""
+    import pickle
+    from fis.lock.core import load_data
+
+    admin_locks = utils.load_json_artifact(lock_json)
+    admin_bridges = utils.load_json_artifact(bridge_json)
+    data = load_data(export_dir, disk_dir)
+
+    loaded_base_graph = None
+    if base_graph and base_graph.exists():
+        with open(base_graph, "rb") as f:
+            loaded_base_graph = pickle.load(f)
+
+    integrate_complexes(
+        admin_locks,
+        admin_bridges,
+        data,
+        base_graph=loaded_base_graph,
+        output_dir=output_dir,
+    )
 
 
 @dropins_cli.command()
