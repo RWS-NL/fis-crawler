@@ -1,4 +1,4 @@
-"""Tests for Stage 3 (administrative collection) and Stage 4 (graph/spatial integration)."""
+"""Tests for administrative collection and graph/spatial complex integration."""
 
 import json
 import pathlib
@@ -19,7 +19,7 @@ from fis.lock import orientation
 from fis.lock.core import collect_lock_complexes, load_data
 
 
-def _minimal_stage3_data():
+def _minimal_admin_data():
     locks = gpd.GeoDataFrame(
         [
             {
@@ -108,8 +108,8 @@ def _minimal_stage3_data():
     }
 
 
-def test_stage3_administrative_collection_without_spatial_or_graph(tmp_path):
-    data = _minimal_stage3_data()
+def test_administrative_collection_without_spatial_or_graph(tmp_path):
+    data = _minimal_admin_data()
     admin_locks = collect_lock_complexes(data)
     admin_bridges = collect_bridge_complexes(data)
 
@@ -138,8 +138,8 @@ def test_stage3_administrative_collection_without_spatial_or_graph(tmp_path):
     assert len(reloaded_bridges[0]["openings"]) == 1
 
 
-def test_stage4_integration_uses_domain_and_bridge_chamber_mappings(tmp_path):
-    data = _minimal_stage3_data()
+def test_complex_integration_uses_domain_and_bridge_chamber_mappings(tmp_path):
+    data = _minimal_admin_data()
     data["fairways"] = gpd.GeoDataFrame(
         columns=["id", "name", "geometry"], geometry="geometry", crs="EPSG:4326"
     )
@@ -217,7 +217,7 @@ _HAS_TEST_SUBSET = (
 
 
 @pytest.mark.skipif(not _HAS_TEST_SUBSET, reason="Requires tests/data subset exports")
-def test_cli_stage3_and_stage4_pipeline_on_test_subset(tmp_path):
+def test_cli_collection_and_integration_pipeline_on_test_subset(tmp_path):
     export_dir = pathlib.Path("tests/data/fis-export")
     disk_dir = pathlib.Path("tests/data/disk-export")
 

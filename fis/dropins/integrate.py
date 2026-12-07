@@ -1,4 +1,4 @@
-"""Stage 4 orchestrator: spatial & graph-aware lock/bridge complex integration."""
+"""Complex integration orchestrator: spatial & graph-aware lock/bridge integration."""
 
 from __future__ import annotations
 
@@ -151,7 +151,7 @@ def integrate_complexes(
     base_graph: Any = None,
     output_dir: Optional[pathlib.Path] = None,
 ) -> Dict[str, Any]:
-    """Stage 4: Integrate administrative lock & bridge JSONs with spatial data and base graph."""
+    """Integrate administrative lock & bridge JSONs with spatial data and base graph."""
     enriched_locks = enrich_lock_complexes_spatial(
         admin_locks, data, network_graph=base_graph
     )

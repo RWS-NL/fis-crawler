@@ -1,4 +1,4 @@
-"""Bridge administrative collection (Stage 3) and spatial enrichment (Stage 4)."""
+"""Bridge administrative collection and spatial enrichment."""
 
 from typing import Any, Dict, List
 
@@ -11,7 +11,7 @@ from fis.utils import sanitize_attrs, stringify_id
 
 
 def collect_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
-    """Stage 3: Pure administrative collection of FIS bridges, openings, and schedules."""
+    """Pure administrative collection of FIS bridges, openings, and schedules."""
     bridges_gdf = data["bridges"]
     openings_df = data["openings"]
     operatingtimes = data["operatingtimes"]
@@ -30,7 +30,7 @@ def collect_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
     for _, bridge in tqdm(
         bridges_gdf.iterrows(),
         total=len(bridges_gdf),
-        desc="Collecting bridges (Stage 3)",
+        desc="Collecting bridges",
         mininterval=2.0,
     ):
         bridge_id = bridge["id"]
@@ -66,7 +66,7 @@ def collect_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
 def enrich_bridge_complexes_spatial(
     admin_bridges: List[Dict], data: Dict[str, Any]
 ) -> List[Dict]:
-    """Stage 4 enrichment: attach intersecting sections and DISK bridge structures."""
+    """Spatial enrichment: attach intersecting sections and DISK bridge structures."""
     bridges_gdf = data["bridges"]
     sections_gdf = data["sections"]
     disk_bridges = data["disk_bridges"]
@@ -79,7 +79,7 @@ def enrich_bridge_complexes_spatial(
     for admin in tqdm(
         admin_bridges,
         total=len(admin_bridges),
-        desc="Enriching bridges (Stage 4)",
+        desc="Enriching bridges",
         mininterval=2.0,
     ):
         bridge_row = bridges_by_id.get(stringify_id(admin["id"]))

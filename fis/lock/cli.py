@@ -1,4 +1,4 @@
-"""Lock administrative collection CLI commands (Stage 3)."""
+"""Lock administrative collection CLI commands."""
 
 import json
 import logging
@@ -40,7 +40,7 @@ def schematize(
     export_dir: pathlib.Path,
     output_dir: pathlib.Path,
 ) -> None:
-    """Stage 3: Collect administrative lock complexes and write lock_complexes.json."""
+    """Collect administrative lock complexes and write lock_complexes.json."""
     data = load_admin_data(export_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 

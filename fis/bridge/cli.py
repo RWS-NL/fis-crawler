@@ -1,4 +1,4 @@
-"""Bridge administrative collection CLI commands (Stage 3)."""
+"""Bridge administrative collection CLI commands."""
 
 import json
 import logging
@@ -123,7 +123,7 @@ def schematize(
     export_dir: pathlib.Path,
     output_dir: pathlib.Path,
 ) -> None:
-    """Stage 3: Collect administrative bridge complexes and write bridge_complexes.json."""
+    """Collect administrative bridge complexes and write bridge_complexes.json."""
     data = load_admin_data(export_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 

@@ -21,13 +21,13 @@ def dropins_cli():
     "--lock-json",
     type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
     default="output/lock-schematization/lock_complexes.json",
-    help="Stage 3 administrative lock_complexes.json.",
+    help="Administrative lock_complexes.json from lock collection.",
 )
 @click.option(
     "--bridge-json",
     type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
     default="output/bridge-schematization/bridge_complexes.json",
-    help="Stage 3 administrative bridge_complexes.json.",
+    help="Administrative bridge_complexes.json from bridge collection.",
 )
 @click.option(
     "--export-dir",
@@ -58,7 +58,7 @@ def integrate(
     base_graph: pathlib.Path,
     output_dir: pathlib.Path,
 ) -> None:
-    """Stage 4: Integrate Stage 3 lock/bridge JSONs with spatial data and base graph."""
+    """Integrate administrative lock/bridge JSONs with spatial data and base graph."""
     import pickle
     from fis.lock.core import load_data
 
@@ -136,7 +136,7 @@ def integrate(
     "--integrated-json",
     type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
     default=None,
-    help="Optional Stage 4 integrated_complexes.json to reuse pre-integrated locks and bridges.",
+    help="Optional integrated_complexes.json to reuse pre-integrated locks and bridges.",
 )
 def schematize(
     export_dir,
@@ -179,9 +179,9 @@ def schematize(
             from fis.lock.core import _read_geo_or_parquet
 
             with open(integrated_json, "r", encoding="utf-8") as f:
-                stage4 = json.load(f)
-            lock_complexes = stage4.get("locks", [])
-            bridge_complexes = stage4.get("bridges", [])
+                integrated = json.load(f)
+            lock_complexes = integrated.get("locks", [])
+            bridge_complexes = integrated.get("bridges", [])
             schema = utils.load_schema()
             sections = utils.normalize_attributes(
                 _read_geo_or_parquet(export_dir, "section"), "sections", schema

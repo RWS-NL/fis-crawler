@@ -70,7 +70,7 @@ def _read_geo_or_parquet(dir_path: pathlib.Path, stem: str):
 
 
 def load_admin_data(export_dir: pathlib.Path) -> Dict[str, Any]:
-    """Load Stage 3 administrative FIS datasets (no DISK or fairway/section layers)."""
+    """Load administrative FIS datasets (no DISK or fairway/section layers)."""
     locks = _read_geo_or_parquet(export_dir, "lock")
     chambers = _read_geo_or_parquet(export_dir, "chamber")
     subchambers = _read_geo_or_parquet(export_dir, "subchamber")
@@ -588,7 +588,7 @@ def _build_operating_times_map(operatingtimes: pd.DataFrame) -> Dict[str, Dict]:
 
 
 def collect_lock_complexes(data: Dict[str, Any]) -> List[Dict]:
-    """Stage 3: Pure administrative collection of locks, chambers, openings, and RIS/ISRS metadata.
+    """Pure administrative collection of locks, chambers, openings, and RIS/ISRS metadata.
 
     Performs no graph traversal and no spatial matching against sections, fairways,
     berths, or DISK geometries. Output is directly JSON-serializable.
@@ -619,7 +619,7 @@ def collect_lock_complexes(data: Dict[str, Any]) -> List[Dict]:
     for _, lock in tqdm(
         locks_gdf.iterrows(),
         total=len(locks_gdf),
-        desc="Collecting locks (Stage 3)",
+        desc="Collecting locks",
         mininterval=2.0,
     ):
         lock_id = stringify_id(lock["id"])
@@ -685,7 +685,7 @@ def enrich_lock_complexes_spatial(
     data: Dict[str, Any],
     network_graph=None,
 ) -> List[Dict]:
-    """Stage 4 enrichment: attach fairway, section, berth, DISK, and orientation data."""
+    """Spatial & graph enrichment: attach fairway, section, berth, DISK, and orientation data."""
     locks_gdf = data["locks"]
     chambers = data["chambers"]
     fairways = data["fairways"]
@@ -732,7 +732,7 @@ def enrich_lock_complexes_spatial(
     for admin in tqdm(
         admin_complexes,
         total=len(admin_complexes),
-        desc="Enriching locks (Stage 4)",
+        desc="Enriching locks",
         mininterval=2.0,
     ):
         lock_id = stringify_id(admin["id"])
