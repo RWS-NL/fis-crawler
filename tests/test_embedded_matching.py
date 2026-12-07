@@ -136,3 +136,26 @@ def test_identify_embedded_structures_score_wins(
 
     assert len(matches) == 1
     assert matches["op_east"]["ch_id"] == "ch_east"
+
+
+@patch("fis.lock.graph.build_chambers_gdf")
+@patch("fis.bridge.graph.build_openings_gdf")
+def test_distant_bridge_opening_not_matched_as_embedded(
+    mock_build_openings, mock_build_chambers
+):
+    """Bridge openings > EMBEDDED_STRUCTURE_MAX_DIST_M (e.g. 350m) must stay separate."""
+    from fis import settings
+
+    chambers_gdf = gpd.GeoDataFrame(
+        [{"id": "11446", "name": "Sluiskolk PWA", "geometry": Point(0, 0)}],
+        crs=settings.PROJECTED_CRS,
+    )
+    openings_gdf = gpd.GeoDataFrame(
+        [{"id": "20278", "name": "Doorvaartopening 7", "geometry": Point(350, 0)}],
+        crs=settings.PROJECTED_CRS,
+    )
+    mock_build_chambers.return_value = chambers_gdf
+    mock_build_openings.return_value = openings_gdf
+
+    matches = identify_embedded_structures([], [])
+    assert matches == {}

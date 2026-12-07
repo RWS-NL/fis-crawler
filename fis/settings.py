@@ -183,7 +183,7 @@ DISK_MATCH_BUFFER_LOCK_M = 50.0
 # --- Structure Identification ---
 
 # Max distance (meters) to consider a bridge opening part of a nearby lock complex.
-EMBEDDED_STRUCTURE_MAX_DIST_M = 500.0
+EMBEDDED_STRUCTURE_MAX_DIST_M = 100.0
 
 # --- Berth Association ---
 

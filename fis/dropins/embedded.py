@@ -4,7 +4,7 @@ from typing import List, Dict
 from shapely import wkt
 from shapely.geometry import Point, LineString
 
-from fis import settings
+from fis import settings, utils
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +14,8 @@ def identify_embedded_structures(
 ) -> Dict[str, Dict]:
     """
     Identifies bridges that are functionally embedded within a lock complex.
+    Applies explicit ``[bridge_chamber_mappings]`` overrides first, then matches
+    remaining nearby openings within ``settings.EMBEDDED_STRUCTURE_MAX_DIST_M``.
     """
     from fis.lock.graph import build_chambers_gdf
     from fis.bridge.graph import build_openings_gdf
@@ -27,11 +29,35 @@ def identify_embedded_structures(
     openings_rd = openings_gdf.to_crs(settings.PROJECTED_CRS)
     chambers_rd = chambers_gdf.to_crs(settings.PROJECTED_CRS)
 
+    matches: Dict[str, Dict] = {}
+    matched_chs = set()
+
+    # Apply explicit [bridge_chamber_mappings] overrides first when both opening and
+    # chamber are present in the current dataset.
+    mappings = utils.load_lock_bridge_mappings()
+    explicit = mappings.get("bridge_chamber_mappings", {})
+    if explicit:
+        valid_openings = {utils.stringify_id(oid) for oid in openings_rd["id"]}
+        chambers_by_id = {
+            utils.stringify_id(row["id"]): row for _, row in chambers_rd.iterrows()
+        }
+        for op_id, ch_id in explicit.items():
+            op_str = utils.stringify_id(op_id)
+            ch_str = utils.stringify_id(ch_id)
+            if op_str in valid_openings and ch_str in chambers_by_id:
+                matches[op_str] = {
+                    "ch_id": ch_str,
+                    "ch_row": chambers_by_id[ch_str],
+                }
+                matched_chs.add(ch_str)
+
     all_candidates = []
 
     # Use spatial index for optimization
     for _, op_row in openings_rd.iterrows():
-        op_id = str(op_row["id"])
+        op_id = utils.stringify_id(op_row["id"])
+        if op_id in matches:
+            continue
         op_name = str(op_row.get("name", op_row.get("Name", ""))).lower()
 
         # Buffer the opening to find nearby chambers
@@ -42,7 +68,9 @@ def identify_embedded_structures(
         nearby_chambers = chambers_rd.iloc[possible_matches_index]
 
         for _, ch_row in nearby_chambers.iterrows():
-            ch_id = str(ch_row["id"])
+            ch_id = utils.stringify_id(ch_row["id"])
+            if ch_id in matched_chs:
+                continue
             ch_name = str(ch_row.get("name", ch_row.get("Name", ""))).lower()
             dist = op_row.geometry.distance(ch_row.geometry)
             if dist > settings.EMBEDDED_STRUCTURE_MAX_DIST_M:
@@ -52,9 +80,6 @@ def identify_embedded_structures(
                 all_candidates.append((score, dist, op_id, ch_id, ch_row))
 
     all_candidates.sort(key=lambda x: (-x[0], x[1]))
-
-    matches = {}
-    matched_chs = set()
 
     for score, dist, op_id, ch_id, ch_row in all_candidates:
         if op_id not in matches and ch_id not in matched_chs:

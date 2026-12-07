@@ -30,7 +30,7 @@
 "44027" = "28501"  # Chamber 28501 (2nd bridge)
 
 # Oranjesluizen entrance bridge
-"53836" = "3127"   # Map opening 53836 to Zuidkolk (or generally as entrance)
+# "53836" = "3127"   # Map opening 53836 to Zuidkolk (or generally as entrance) (not needed with new domain approach?)
 
 
 [lock_complex_overrides]
