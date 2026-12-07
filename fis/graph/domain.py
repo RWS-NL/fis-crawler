@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from functools import lru_cache
 import logging
 import pathlib
 import tomllib
-from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import networkx as nx
+import numpy as np
 import pyproj
+import shapely
 from shapely import wkt
 from shapely.geometry import LineString, Point
-from shapely.ops import transform
 
 from fis import settings, utils
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_MAPPINGS_PATH = pathlib.Path("config/lock_bridge_mappings.toml")
 
 
 @dataclass
@@ -37,15 +37,39 @@ class LockComplexDomain:
     boundary_nodes: Set[Any] = field(default_factory=set)
 
 
+@lru_cache(maxsize=4)
+def _get_rd_transformer(target_crs: str) -> pyproj.Transformer:
+    """Return a cached WGS84 -> target_crs transformer."""
+    transformer = pyproj.Transformer.from_crs("EPSG:4326", target_crs, always_xy=True)
+    return transformer
+
+
+def _project_geom_to_rd(geom: Any) -> Any:
+    """Project an EPSG:4326 Shapely geometry to ``settings.PROJECTED_CRS``."""
+    transformer = _get_rd_transformer(settings.PROJECTED_CRS)
+
+    def _transform_coords(coords: np.ndarray) -> np.ndarray:
+        xs, ys = transformer.transform(coords[:, 0], coords[:, 1])
+        projected_coords = np.column_stack([xs, ys])
+        return projected_coords
+
+    projected = shapely.transform(geom, _transform_coords)
+    return projected
+
+
 def load_lock_complex_overrides(
     mappings_path: Optional[pathlib.Path] = None,
-) -> Dict[str, Dict[str, str]]:
-    """Load ``[lock_complex_overrides]`` from ``config/lock_bridge_mappings.toml``."""
-    path = mappings_path or _DEFAULT_MAPPINGS_PATH
-    if not path.exists():
-        return {}
-    with open(path, "rb") as f:
-        data = tomllib.load(f)
+) -> Dict[str, Dict[str, Any]]:
+    """Load ``[lock_complex_overrides]`` from ``config/lock_bridge_mappings.toml``.
+
+    Reuses ``fis.utils.load_lock_bridge_mappings`` by default; fails fast with
+    ``FileNotFoundError`` when an explicit ``mappings_path`` does not exist.
+    """
+    if mappings_path is None:
+        data = utils.load_lock_bridge_mappings()
+    else:
+        with open(mappings_path, "rb") as f:
+            data = tomllib.load(f)
     raw = data.get("lock_complex_overrides", {})
     overrides = {str(k): dict(v) for k, v in raw.items()}
     return overrides
@@ -77,11 +101,10 @@ def _extract_seed_points(lock_complex: Dict[str, Any]) -> List[Point]:
                 points.append(pt)
 
     if not points:
-        for key in ("seed_points",):
-            for raw in lock_complex.get(key, []):
-                pt = _to_point(raw)
-                if pt is not None:
-                    points.append(pt)
+        for raw in lock_complex.get("seed_points", []):
+            pt = _to_point(raw)
+            if pt is not None:
+                points.append(pt)
 
     if not points:
         pt = _to_point(lock_complex.get("geometry"))
@@ -91,45 +114,50 @@ def _extract_seed_points(lock_complex: Dict[str, Any]) -> List[Point]:
     return points
 
 
-def _edge_line_rd(
-    graph: nx.Graph, u: Any, v: Any, project_to_rd
-) -> Optional[LineString]:
+def _edge_line_rd(graph: nx.Graph, u: Any, v: Any) -> Optional[LineString]:
     """Return the RD New LineString for edge ``(u, v)``, falling back to node coords."""
     data = graph[u][v]
-    geom = data.get("geometry")
-    if geom is None and data.get("geometry_wkt"):
-        geom = wkt.loads(data["geometry_wkt"])
+    geom = data.get("geometry") or data.get("geometry_wkt")
     if isinstance(geom, str):
         geom = wkt.loads(geom)
     if geom is not None and geom.geom_type == "LineString" and geom.length > 0:
-        line_rd = transform(project_to_rd, geom)
+        line_rd = _project_geom_to_rd(geom)
         return line_rd
 
     pu = _to_point(graph.nodes[u].get("geometry") or graph.nodes[u].get("geometry_wkt"))
     pv = _to_point(graph.nodes[v].get("geometry") or graph.nodes[v].get("geometry_wkt"))
     if pu is None or pv is None:
         return None
-    line_rd = transform(project_to_rd, LineString([pu, pv]))
+    line_rd = _project_geom_to_rd(LineString([pu, pv]))
     return line_rd
+
+
+def _edge_length_m(graph: nx.Graph, u: Any, v: Any) -> float:
+    """Return length in meters for edge ``(u, v)``."""
+    val = graph[u][v].get("length_m")
+    if val is not None:
+        return float(val)
+    line_rd = _edge_line_rd(graph, u, v)
+    length = float(line_rd.length) if line_rd is not None else 0.0
+    return length
 
 
 def _snap_points_to_seed_edges(
     graph: nx.Graph,
     points: Iterable[Point],
-    project_to_rd,
     max_snap_dist_m: float = 500.0,
 ) -> List[Tuple[Any, Any]]:
     """Snap EPSG:4326 chamber/lock points to their nearest edge in ``graph``."""
     edge_lines: List[Tuple[Tuple[Any, Any], LineString]] = []
     for u, v in graph.edges():
-        line_rd = _edge_line_rd(graph, u, v, project_to_rd)
+        line_rd = _edge_line_rd(graph, u, v)
         if line_rd is not None:
             edge_lines.append((tuple(sorted((u, v), key=str)), line_rd))
 
     seeds: List[Tuple[Any, Any]] = []
     seen: Set[Tuple[Any, Any]] = set()
     for pt in points:
-        pt_rd = transform(project_to_rd, pt)
+        pt_rd = _project_geom_to_rd(pt)
         best_edge: Optional[Tuple[Any, Any]] = None
         best_dist = float("inf")
         for edge_key, line_rd in edge_lines:
@@ -166,7 +194,6 @@ def _advance_beyond_footprint(
     start_node: Any,
     opposite_node: Any,
     min_dist_m: float,
-    project_to_rd,
     max_steps: int = 4,
     blocked_nodes: Optional[Set[Any]] = None,
 ) -> Tuple[Any, Set[Tuple[Any, Any]]]:
@@ -178,7 +205,6 @@ def _advance_beyond_footprint(
     dist_m = 0.0
 
     for _ in range(max_steps):
-        # Stop as soon as we reach a true junction/dead-end OR are already beyond min_dist_m.
         if graph.degree(curr) != 2 or dist_m >= min_dist_m:
             break
         candidates = [
@@ -186,42 +212,24 @@ def _advance_beyond_footprint(
         ]
         if not candidates:
             break
-        if len(candidates) == 1:
-            nxt = candidates[0]
-        else:
-            nxt = min(
-                candidates,
-                key=lambda nb: (
-                    graph[curr][nb].get("length_m")
-                    or (
-                        _edge_line_rd(graph, curr, nb, project_to_rd).length
-                        if _edge_line_rd(graph, curr, nb, project_to_rd) is not None
-                        else float("inf")
-                    )
-                ),
-            )
-        edge_len = graph[curr][nxt].get("length_m")
-        if edge_len is None:
-            line_rd = _edge_line_rd(graph, curr, nxt, project_to_rd)
-            edge_len = float(line_rd.length) if line_rd is not None else 0.0
+        nxt = min(candidates, key=lambda nb: _edge_length_m(graph, curr, nb))
+        edge_len = _edge_length_m(graph, curr, nxt)
         traversed_edges.add(tuple(sorted((curr, nxt), key=str)))
-        dist_m += float(edge_len)
+        dist_m += edge_len
         prev, curr = curr, nxt
 
     result = (curr, traversed_edges)
     return result
 
 
-def _node_xy_rd(
-    graph: nx.Graph, node: Any, project_to_rd
-) -> Optional[Tuple[float, float]]:
+def _node_xy_rd(graph: nx.Graph, node: Any) -> Optional[Tuple[float, float]]:
     """Return ``(x, y)`` in RD New for a graph node."""
     pt = _to_point(
         graph.nodes[node].get("geometry") or graph.nodes[node].get("geometry_wkt")
     )
     if pt is None:
         return None
-    pt_rd = transform(project_to_rd, pt)
+    pt_rd = _project_geom_to_rd(pt)
     coords = (float(pt_rd.x), float(pt_rd.y))
     return coords
 
@@ -229,12 +237,11 @@ def _node_xy_rd(
 def _orient_seed_edges(
     graph: nx.Graph,
     seed_edges: List[Tuple[Any, Any]],
-    project_to_rd,
 ) -> Tuple[List[Any], List[Any]]:
     """Split each seed edge's endpoints into ``(entry_ends, exit_ends)`` along the primary axis."""
     u0, v0 = seed_edges[0]
-    p0 = _node_xy_rd(graph, u0, project_to_rd)
-    p1 = _node_xy_rd(graph, v0, project_to_rd)
+    p0 = _node_xy_rd(graph, u0)
+    p1 = _node_xy_rd(graph, v0)
     if p0 is None or p1 is None:
         entry_ends = [u for u, _ in seed_edges]
         exit_ends = [v for _, v in seed_edges]
@@ -245,13 +252,12 @@ def _orient_seed_edges(
     entry_ends = []
     exit_ends = []
     for u, v in seed_edges:
-        pu = _node_xy_rd(graph, u, project_to_rd)
-        pv = _node_xy_rd(graph, v, project_to_rd)
+        pu = _node_xy_rd(graph, u)
+        pv = _node_xy_rd(graph, v)
         if pu is None or pv is None:
             entry_ends.append(u)
             exit_ends.append(v)
             continue
-        # Align each edge's (u -> v) vector with the primary axis (ax, ay).
         dot = (pv[0] - pu[0]) * ax + (pv[1] - pu[1]) * ay
         if dot >= 0:
             entry_ends.append(u)
@@ -306,6 +312,38 @@ def _junction_node_id(raw_id: Any) -> Optional[str]:
     return node_id
 
 
+def _index_edges_by_fis_id(graph: nx.Graph) -> Dict[str, List[Tuple[Any, Any]]]:
+    """Build a lookup mapping section ``fis_id`` string -> graph edge tuples."""
+    edges_by_fis_id: Dict[str, List[Tuple[Any, Any]]] = {}
+    for a, b, edata in graph.edges(data=True):
+        fid = edata.get("fis_id")
+        if fid is not None:
+            edge = tuple(sorted((a, b), key=str))
+            edges_by_fis_id.setdefault(utils.stringify_id(fid), []).append(edge)
+    return edges_by_fis_id
+
+
+def _arm_from_member_sections(
+    graph: nx.Graph,
+    item: Dict[str, Any],
+    edges_by_fis_id: Dict[str, List[Tuple[Any, Any]]],
+) -> Optional[Tuple[Tuple[Any, Any], List[Tuple[Any, Any]]]]:
+    """Resolve ``(arm_endpoints, matched_edges)`` from ``item['sections']``."""
+    matched_edges: List[Tuple[Any, Any]] = []
+    for sec in item.get("sections", []):
+        sid = sec.get("id")
+        if sid is not None:
+            matched_edges.extend(edges_by_fis_id.get(utils.stringify_id(sid), []))
+    if not matched_edges:
+        return None
+    sec_sub = graph.edge_subgraph(matched_edges)
+    end_nodes = [n for n in sec_sub.nodes() if sec_sub.degree(n) == 1]
+    if len(end_nodes) != 2:
+        return None
+    found = ((end_nodes[0], end_nodes[1]), matched_edges)
+    return found
+
+
 def _seed_arms_from_existing_junctions(
     graph: nx.Graph,
     lock_complex: Dict[str, Any],
@@ -315,36 +353,17 @@ def _seed_arms_from_existing_junctions(
     arms: List[Tuple[Any, Any]] = []
     arm_edges: Set[Tuple[Any, Any]] = set()
     seen_arms: Set[Tuple[Any, Any]] = set()
-
-    # Build a lookup from section fis_id -> graph edges once when sections are present.
-    edges_by_fis_id: Dict[str, List[Tuple[Any, Any]]] = {}
-    for a, b, edata in graph.edges(data=True):
-        fid = edata.get("fis_id")
-        if fid is not None:
-            edges_by_fis_id.setdefault(utils.stringify_id(fid), []).append(
-                tuple(sorted((a, b), key=str))
-            )
+    edges_by_fis_id = _index_edges_by_fis_id(graph)
 
     for item in sources:
-        sec_ids = [
-            utils.stringify_id(s.get("id"))
-            for s in item.get("sections", [])
-            if s.get("id") is not None
-        ]
-        matched_sec_edges: List[Tuple[Any, Any]] = []
-        for sid in sec_ids:
-            matched_sec_edges.extend(edges_by_fis_id.get(sid, []))
-
-        if matched_sec_edges:
-            sec_sub = graph.edge_subgraph(matched_sec_edges)
-            end_nodes = [n for n in sec_sub.nodes() if sec_sub.degree(n) == 1]
-            if len(end_nodes) == 2:
-                pair = (end_nodes[0], end_nodes[1])
-                if pair not in seen_arms and (pair[1], pair[0]) not in seen_arms:
-                    seen_arms.add(pair)
-                    arms.append(pair)
-                arm_edges.update(matched_sec_edges)
-                continue
+        sec_match = _arm_from_member_sections(graph, item, edges_by_fis_id)
+        if sec_match is not None:
+            pair, matched_edges = sec_match
+            if pair not in seen_arms and (pair[1], pair[0]) not in seen_arms:
+                seen_arms.add(pair)
+                arms.append(pair)
+            arm_edges.update(matched_edges)
+            continue
 
         u = _junction_node_id(item.get("start_junction_id"))
         v = _junction_node_id(item.get("end_junction_id"))
@@ -357,53 +376,24 @@ def _seed_arms_from_existing_junctions(
         if graph.has_edge(u, v):
             arm_edges.add(tuple(sorted((u, v), key=str)))
             continue
-        try:
-            path = nx.shortest_path(graph, u, v)
-        except nx.NetworkXNoPath:
+        if not nx.has_path(graph, u, v):
             continue
+        path = nx.shortest_path(graph, u, v)
         for a, b in zip(path[:-1], path[1:]):
             arm_edges.add(tuple(sorted((a, b), key=str)))
 
-    return arms, arm_edges
+    result = (arms, arm_edges)
+    return result
 
 
-def _find_common_boundary_node(
+def _filter_pareto_and_outer_candidates(
     graph: nx.Graph,
-    side_ends: List[Any],
-    opposite_ends: Set[Any],
+    pool: List[Any],
+    dist_maps: List[Dict[Any, int]],
+    seed_side_nodes: Set[Any],
     max_hops: int,
-    forbidden: Optional[Set[Any]] = None,
-) -> Optional[Any]:
-    """Find the nearest enclosing junction reachable from all ``side_ends``."""
-    # If all seed edges already share one endpoint on this side, that is the boundary.
-    unique_ends = set(side_ends)
-    if len(unique_ends) == 1:
-        only_node = next(iter(unique_ends))
-        if not forbidden or only_node not in forbidden:
-            return only_node
-
-    # BFS outward from each side_end, avoiding crossing through opposite_ends so
-    # traversal stays on its own side of the lock complex.
-    dist_maps: List[Dict[Any, int]] = []
-    for start in unique_ends:
-        blocked = opposite_ends - {start}
-        sub = graph.subgraph([n for n in graph.nodes() if n not in blocked])
-        lengths = nx.single_source_shortest_path_length(sub, start, cutoff=max_hops)
-        dist_maps.append(lengths)
-
-    common = set.intersection(*(set(m.keys()) for m in dist_maps))
-    if forbidden:
-        common -= forbidden
-    if not common:
-        return None
-
-    # Prefer degree >= 3 junction nodes where parallel branches reunite; fall back
-    # to any common reachable node if no degree >= 3 node exists within max_hops.
-    junctions = [n for n in common if graph.degree(n) >= 3]
-    pool = junctions if junctions else list(common)
-
-    # 1. Keep only Pareto-minimal candidates: drop any candidate `c_far` that is
-    # strictly further (or equal) from every arm than another candidate `c_near`.
+) -> List[Any]:
+    """Keep Pareto-minimal junction candidates that are not trapped behind another candidate."""
     pareto_pool = [
         c
         for c in pool
@@ -417,27 +407,59 @@ def _find_common_boundary_node(
     if pareto_pool:
         pool = pareto_pool
 
-    # 2. Among Pareto-minimal candidates, filter out internal junctions trapped
-    # behind another candidate (e.g. IJmuiden internal FIS_8863075 behind FIS_8864991).
-    if len(pool) > 1:
-        pool_set = set(pool)
-        seed_side_nodes = unique_ends | opposite_ends
-        reach_counts: Dict[Any, int] = {}
-        for cand in pool:
-            blocked_for_cand = ((pool_set - {cand}) | seed_side_nodes) - {cand}
-            sub_outer = graph.subgraph(
-                [n for n in graph.nodes() if n not in blocked_for_cand]
-            )
-            reach_counts[cand] = len(
-                nx.single_source_shortest_path_length(
-                    sub_outer, cand, cutoff=max_hops + 2
-                )
-            )
-        max_reach = max(reach_counts.values())
-        if max_reach > 1:
-            outer_pool = [c for c in pool if reach_counts[c] == max_reach]
-            if outer_pool:
-                pool = outer_pool
+    if len(pool) <= 1:
+        return pool
+
+    pool_set = set(pool)
+    reach_counts: Dict[Any, int] = {}
+    for cand in pool:
+        blocked_for_cand = ((pool_set - {cand}) | seed_side_nodes) - {cand}
+        sub_outer = graph.subgraph(
+            [n for n in graph.nodes() if n not in blocked_for_cand]
+        )
+        reach_counts[cand] = len(
+            nx.single_source_shortest_path_length(sub_outer, cand, cutoff=max_hops + 2)
+        )
+    max_reach = max(reach_counts.values())
+    if max_reach > 1:
+        outer_pool = [c for c in pool if reach_counts[c] == max_reach]
+        if outer_pool:
+            pool = outer_pool
+    return pool
+
+
+def _find_common_boundary_node(
+    graph: nx.Graph,
+    side_ends: List[Any],
+    opposite_ends: Set[Any],
+    max_hops: int,
+    forbidden: Optional[Set[Any]] = None,
+) -> Optional[Any]:
+    """Find the nearest enclosing junction reachable from all ``side_ends``."""
+    unique_ends = set(side_ends)
+    if len(unique_ends) == 1:
+        only_node = next(iter(unique_ends))
+        if not forbidden or only_node not in forbidden:
+            return only_node
+
+    dist_maps: List[Dict[Any, int]] = []
+    for start in unique_ends:
+        blocked = opposite_ends - {start}
+        sub = graph.subgraph([n for n in graph.nodes() if n not in blocked])
+        lengths = nx.single_source_shortest_path_length(sub, start, cutoff=max_hops)
+        dist_maps.append(lengths)
+
+    common = set.intersection(*(set(m.keys()) for m in dist_maps))
+    if forbidden:
+        common -= forbidden
+    if not common:
+        return None
+
+    junctions = [n for n in common if graph.degree(n) >= 3]
+    pool = junctions if junctions else list(common)
+    pool = _filter_pareto_and_outer_candidates(
+        graph, pool, dist_maps, unique_ends | opposite_ends, max_hops
+    )
 
     best_node = min(
         pool,
@@ -476,10 +498,9 @@ def _expand_side_boundary_nodes(
     for start in unique_ends:
         blocked = opposite_ends - {start}
         sub = graph.subgraph([n for n in graph.nodes() if n not in blocked])
-        try:
-            path = nx.shortest_path(sub, start, primary)
-        except nx.NetworkXNoPath:
+        if not nx.has_path(sub, start, primary):
             continue
+        path = nx.shortest_path(sub, start, primary)
         for node in path[1:-1]:
             if graph.degree(node) < 3 or node in seed_side_nodes:
                 continue
@@ -492,12 +513,29 @@ def _expand_side_boundary_nodes(
                     sub_cand, node, cutoff=max_hops + 2
                 )
             )
-            # Only treat `node` as an additional boundary if it reaches outward
-            # into the network independently of `primary` (not trapped inside).
             if cand_reach >= max(4, primary_reach // 2):
                 side_nodes.add(node)
 
     return side_nodes
+
+
+def _path_cutoff_for_seeds(
+    graph: nx.Graph,
+    entry_node: Any,
+    exit_node: Any,
+    seed_edges: Set[Tuple[Any, Any]],
+) -> int:
+    """Compute a tight simple-path cutoff bounded by the longest seed-arm path."""
+    d_entry = nx.single_source_shortest_path_length(graph, entry_node)
+    d_exit = nx.single_source_shortest_path_length(graph, exit_node)
+    sp_len = d_entry.get(exit_node, 0)
+    max_seed_len = sp_len
+    for u, v in seed_edges:
+        if u in d_entry and v in d_exit and v in d_entry and u in d_exit:
+            via_uv = min(d_entry[u] + 1 + d_exit[v], d_entry[v] + 1 + d_exit[u])
+            max_seed_len = max(max_seed_len, via_uv)
+    cutoff = max(sp_len + 1, max_seed_len + 1)
+    return cutoff
 
 
 def _collect_domain_subgraph(
@@ -505,7 +543,6 @@ def _collect_domain_subgraph(
     entry_node: Any,
     exit_node: Any,
     seed_edges: Set[Tuple[Any, Any]],
-    max_hops: int,
 ) -> Tuple[Set[Any], Set[Tuple[Any, Any]]]:
     """Collect nodes and edges forming the bounded domain between entry and exit."""
     internal_nodes: Set[Any] = {entry_node, exit_node}
@@ -515,72 +552,160 @@ def _collect_domain_subgraph(
         internal_nodes.add(v)
 
     if entry_node in graph and exit_node in graph and entry_node != exit_node:
-        try:
-            sp_len = nx.shortest_path_length(graph, entry_node, exit_node)
-        except nx.NetworkXNoPath:
-            sp_len = 0
-        cutoff = max(sp_len + 2, max_hops + 1)
-        for path in nx.all_simple_paths(graph, entry_node, exit_node, cutoff=cutoff):
-            internal_nodes.update(path)
-            for a, b in zip(path[:-1], path[1:]):
-                internal_edges.add(tuple(sorted((a, b), key=str)))
+        if nx.has_path(graph, entry_node, exit_node):
+            cutoff = _path_cutoff_for_seeds(graph, entry_node, exit_node, seed_edges)
+            for path in nx.all_simple_paths(
+                graph, entry_node, exit_node, cutoff=cutoff
+            ):
+                internal_nodes.update(path)
+                for a, b in zip(path[:-1], path[1:]):
+                    internal_edges.add(tuple(sorted((a, b), key=str)))
 
     result = (internal_nodes, internal_edges)
     return result
 
 
+def _find_complex_override(
+    lock_complex: Dict[str, Any],
+    overrides: Dict[str, Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Look up an override by complex ID, ``disk_complex_id``, or member lock ID."""
+    candidate_ids: List[str] = []
+    for raw in (
+        lock_complex.get("id", lock_complex.get("Id")),
+        lock_complex.get("disk_complex_id"),
+    ):
+        if raw is not None:
+            candidate_ids.append(utils.stringify_id(raw))
+    for member in lock_complex.get("member_complexes", []):
+        mid = member.get("id", member.get("Id"))
+        if mid is not None:
+            candidate_ids.append(utils.stringify_id(mid))
+    for lk in lock_complex.get("locks", []):
+        lid = lk.get("id", lk.get("Id"))
+        if lid is not None:
+            candidate_ids.append(utils.stringify_id(lid))
+
+    for cid in candidate_ids:
+        if cid in overrides:
+            found = overrides[cid]
+            return found
+    return None
+
+
+def _build_override_domain(
+    graph: nx.Graph,
+    complex_id: str,
+    override: Dict[str, Any],
+    seed_set: Set[Tuple[Any, Any]],
+) -> Optional[LockComplexDomain]:
+    """Construct a ``LockComplexDomain`` from a manual override entry if valid in ``graph``."""
+    entry = override.get("entry_node")
+    exit_n = override.get("exit_node")
+    if entry not in graph or exit_n not in graph:
+        return None
+
+    raw_splits = override.get("split_nodes") or [entry]
+    raw_merges = override.get("merge_nodes") or [exit_n]
+    split_nodes = {n for n in raw_splits if n in graph} or {entry}
+    merge_nodes = {n for n in raw_merges if n in graph} or {exit_n}
+
+    nodes: Set[Any] = set()
+    edges: Set[Tuple[Any, Any]] = set()
+    for sn in split_nodes:
+        for mn in merge_nodes:
+            sub_n, sub_e = _collect_domain_subgraph(graph, sn, mn, seed_set)
+            nodes |= sub_n
+            edges |= sub_e
+
+    domain = LockComplexDomain(
+        lock_complex_id=complex_id,
+        entry_node=entry,
+        exit_node=exit_n,
+        internal_nodes=nodes,
+        internal_edges=edges,
+        seed_edges=seed_set,
+        source="override",
+        split_nodes=split_nodes,
+        merge_nodes=merge_nodes,
+        boundary_nodes=split_nodes | merge_nodes,
+    )
+    return domain
+
+
+def _build_single_arm_domain(
+    graph: nx.Graph,
+    complex_id: str,
+    lock_complex: Dict[str, Any],
+    u: Any,
+    v: Any,
+    seed_set: Set[Tuple[Any, Any]],
+) -> LockComplexDomain:
+    """Build domain for a single-branch lock, advancing past degree-2 nodes and lock footprint."""
+    half_span = _max_lock_half_span_m(lock_complex)
+    if graph.has_edge(u, v):
+        arm_len = _edge_length_m(graph, u, v)
+    else:
+        arm_len = sum(_edge_length_m(graph, a, b) for a, b in seed_set)
+    remaining_m = max(0.0, half_span - (arm_len / 2.0))
+    seed_nodes = {n for e in seed_set for n in e}
+    entry_node, extra_u = _advance_beyond_footprint(
+        graph, u, v, remaining_m, blocked_nodes=seed_nodes - {u}
+    )
+    exit_node, extra_v = _advance_beyond_footprint(
+        graph, v, u, remaining_m, blocked_nodes=seed_nodes - {v}
+    )
+    all_edges = set(seed_set) | extra_u | extra_v
+    all_nodes = {n for e in all_edges for n in e}
+    domain = LockComplexDomain(
+        lock_complex_id=complex_id,
+        entry_node=entry_node,
+        exit_node=exit_node,
+        internal_nodes=all_nodes,
+        internal_edges=all_edges,
+        seed_edges=seed_set,
+        source="single_edge",
+        split_nodes={entry_node},
+        merge_nodes={exit_node},
+        boundary_nodes={entry_node, exit_node},
+    )
+    return domain
+
+
 def extract_lock_complex_domain(
     graph: nx.Graph,
     lock_complex: Dict[str, Any],
-    overrides: Optional[Dict[str, Dict[str, str]]] = None,
+    overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     max_hops: int = 6,
     max_snap_dist_m: float = 500.0,
 ) -> LockComplexDomain:
-    """Discover the entry/exit boundary nodes and enclosed subgraph for a lock complex.
+    """Discover the boundary nodes and enclosed subgraph for a lock complex.
 
-    Checks ``[lock_complex_overrides]`` first when ``overrides`` is not explicitly
-    empty. Otherwise snaps chamber geometries onto ``graph`` edges in RD New and
-    traverses outward to find the nearest enclosing boundary junctions on each side
-    of the complex.
+    Accepts both undirected ``nx.Graph`` and directed ``nx.DiGraph`` inputs.
+    Checks ``[lock_complex_overrides]`` first when ``overrides`` is not empty;
+    otherwise reuses ``sections`` / ``start_junction_id`` / ``end_junction_id``
+    from ``group_complexes()`` (falling back to RD New geometry snapping) and
+    traverses outward to the enclosing boundary junctions.
     """
+    ugraph = graph.to_undirected(as_view=True) if graph.is_directed() else graph
     complex_id = utils.stringify_id(lock_complex.get("id", lock_complex.get("Id")))
     if overrides is None:
         overrides = load_lock_complex_overrides()
 
-    project_to_rd = pyproj.Transformer.from_crs(
-        "EPSG:4326", settings.PROJECTED_CRS, always_xy=True
-    ).transform
-
-    arm_list, arm_edge_set = _seed_arms_from_existing_junctions(graph, lock_complex)
+    arm_list, arm_edge_set = _seed_arms_from_existing_junctions(ugraph, lock_complex)
     if not arm_list:
         seed_points = _extract_seed_points(lock_complex)
         arm_list = _snap_points_to_seed_edges(
-            graph, seed_points, project_to_rd, max_snap_dist_m=max_snap_dist_m
+            ugraph, seed_points, max_snap_dist_m=max_snap_dist_m
         )
         arm_edge_set = set(arm_list)
     seed_set = arm_edge_set
 
-    override = overrides.get(complex_id)
-    if override:
-        entry = override.get("entry_node")
-        exit_n = override.get("exit_node")
-        if entry in graph and exit_n in graph:
-            nodes, edges = _collect_domain_subgraph(
-                graph, entry, exit_n, seed_set, max_hops=max_hops
-            )
-            domain = LockComplexDomain(
-                lock_complex_id=complex_id,
-                entry_node=entry,
-                exit_node=exit_n,
-                internal_nodes=nodes,
-                internal_edges=edges,
-                seed_edges=seed_set,
-                source="override",
-                split_nodes={entry},
-                merge_nodes={exit_n},
-                boundary_nodes={entry, exit_n},
-            )
-            return domain
+    override = _find_complex_override(lock_complex, overrides)
+    if override is not None:
+        override_domain = _build_override_domain(ugraph, complex_id, override, seed_set)
+        if override_domain is not None:
+            return override_domain
 
     if not arm_list:
         raise ValueError(
@@ -589,49 +714,17 @@ def extract_lock_complex_domain(
 
     if len(arm_list) == 1:
         u, v = arm_list[0]
-        # Advance both ends past degree-2 nodes and beyond the lock's half-length + buffer
-        # so internal nodes inside the lock footprint never become boundary nodes.
-        half_span = _max_lock_half_span_m(lock_complex)
-        if graph.has_edge(u, v):
-            seed_line = _edge_line_rd(graph, u, v, project_to_rd)
-            arm_len = float(seed_line.length) if seed_line is not None else 0.0
-        else:
-            arm_len = sum(
-                float(_edge_line_rd(graph, a, b, project_to_rd).length)
-                for a, b in seed_set
-                if _edge_line_rd(graph, a, b, project_to_rd) is not None
-            )
-        seed_half_len = arm_len / 2.0
-        remaining_m = max(0.0, half_span - seed_half_len)
-        seed_nodes = {n for e in seed_set for n in e}
-        entry_node, extra_u = _advance_beyond_footprint(
-            graph, u, v, remaining_m, project_to_rd, blocked_nodes=seed_nodes - {u}
+        single_domain = _build_single_arm_domain(
+            ugraph, complex_id, lock_complex, u, v, seed_set
         )
-        exit_node, extra_v = _advance_beyond_footprint(
-            graph, v, u, remaining_m, project_to_rd, blocked_nodes=seed_nodes - {v}
-        )
-        all_edges = set(seed_set) | extra_u | extra_v
-        all_nodes = {n for e in all_edges for n in e}
-        domain = LockComplexDomain(
-            lock_complex_id=complex_id,
-            entry_node=entry_node,
-            exit_node=exit_node,
-            internal_nodes=all_nodes,
-            internal_edges=all_edges,
-            seed_edges=seed_set,
-            source="single_edge",
-            split_nodes={entry_node},
-            merge_nodes={exit_node},
-            boundary_nodes={entry_node, exit_node},
-        )
-        return domain
+        return single_domain
 
-    entry_ends, exit_ends = _orient_seed_edges(graph, arm_list, project_to_rd)
+    entry_ends, exit_ends = _orient_seed_edges(ugraph, arm_list)
     entry_node = _find_common_boundary_node(
-        graph, entry_ends, set(exit_ends), max_hops=max_hops
+        ugraph, entry_ends, set(exit_ends), max_hops=max_hops
     )
     exit_node = _find_common_boundary_node(
-        graph,
+        ugraph,
         exit_ends,
         set(entry_ends),
         max_hops=max_hops,
@@ -644,21 +737,16 @@ def extract_lock_complex_domain(
         )
 
     split_nodes = _expand_side_boundary_nodes(
-        graph, entry_node, entry_ends, set(exit_ends), max_hops=max_hops
+        ugraph, entry_node, entry_ends, set(exit_ends), max_hops=max_hops
     )
     merge_nodes = _expand_side_boundary_nodes(
-        graph, exit_node, exit_ends, set(entry_ends), max_hops=max_hops
+        ugraph, exit_node, exit_ends, set(entry_ends), max_hops=max_hops
     )
-    nodes, edges = _collect_domain_subgraph(
-        graph, entry_node, exit_node, seed_set, max_hops=max_hops
-    )
+    nodes: Set[Any] = set()
+    edges: Set[Tuple[Any, Any]] = set()
     for sn in split_nodes:
         for mn in merge_nodes:
-            if sn == entry_node and mn == exit_node:
-                continue
-            extra_n, extra_e = _collect_domain_subgraph(
-                graph, sn, mn, seed_set, max_hops=max_hops
-            )
+            extra_n, extra_e = _collect_domain_subgraph(ugraph, sn, mn, seed_set)
             nodes |= extra_n
             edges |= extra_e
 

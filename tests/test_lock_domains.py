@@ -190,6 +190,69 @@ def test_lock_domain_uses_override_when_present():
     assert dom.exit_node == "S_OUT"
 
 
+def test_override_lookup_via_member_id_and_multi_boundary():
+    G = _parallel_lock_graph()
+    lock_complex = {
+        "id": "99999",
+        "disk_complex_id": "4003",
+        "member_complexes": [{"id": "42863"}, {"id": "52078"}],
+        "locks": [{"chambers": [{"geometry": Point(5.015, 52.0025)}]}],
+    }
+    overrides = {
+        "52078": {
+            "entry_node": "ENTRY",
+            "exit_node": "EXIT",
+            "split_nodes": ["N_OUT", "ENTRY"],
+            "merge_nodes": ["EXIT", "S_OUT"],
+        }
+    }
+    dom = extract_lock_complex_domain(G, lock_complex, overrides=overrides)
+    assert dom.source == "override"
+    assert dom.split_nodes == {"N_OUT", "ENTRY"}
+    assert dom.merge_nodes == {"EXIT", "S_OUT"}
+    assert dom.boundary_nodes == {"N_OUT", "ENTRY", "EXIT", "S_OUT"}
+
+
+def test_load_lock_complex_overrides_fails_fast_on_missing_path(tmp_path):
+    missing = tmp_path / "does_not_exist.toml"
+    with pytest.raises(FileNotFoundError):
+        load_lock_complex_overrides(missing)
+
+
+def test_directed_graph_domain_traversal():
+    ugraph = _parallel_lock_graph()
+    DG = nx.DiGraph()
+    for nid, ndata in ugraph.nodes(data=True):
+        DG.add_node(nid, **ndata)
+    # Mix edge directions (e.g. J_1 arm inverted relative to M_1 arm).
+    directed_edges = [
+        ("N_OUT", "ENTRY"),
+        ("ENTRY", "M_1"),
+        ("M_1", "EXIT"),
+        ("J_1", "ENTRY"),
+        ("EXIT", "J_1"),
+        ("S_OUT", "EXIT"),
+    ]
+    for u, v in directed_edges:
+        DG.add_edge(u, v, **ugraph[u][v])
+
+    lock_complex = {
+        "id": "201",
+        "locks": [
+            {
+                "chambers": [
+                    {"geometry": Point(5.015, 52.0025)},
+                    {"geometry": Point(5.015, 51.9975)},
+                ]
+            }
+        ],
+    }
+    dom = extract_lock_complex_domain(DG, lock_complex, overrides={})
+    assert dom.source == "traversal"
+    assert dom.boundary_nodes == {"ENTRY", "EXIT"}
+    assert len(dom.seed_edges) == 2
+
+
 _HAS_REAL_EXPORTS = (
     pathlib.Path("output/fis-export/lock.geoparquet").exists()
     and pathlib.Path("output/disk-export").exists()
@@ -210,23 +273,63 @@ def test_14_lock_complex_fixtures_domains():
     overrides = load_lock_complex_overrides()
 
     fixtures = [
-        ("volkeraksluizen", "FIS_8860743", "FIS_8866727"),
-        ("krammersluizen", "FIS_8864545", "FIS_8866367"),
-        ("oranjesluizen", "FIS_8864384", "FIS_59275858"),
-        ("ijmuiden_sluizen", "FIS_8864991", "FIS_8861863"),
-        ("terneuzen_sluizen", "FIS_8867489", "FIS_8863105"),
-        ("lorentzsluizen", "FIS_8864239", "FIS_8860933"),
-        ("sluis_weurt", "FIS_8864666", "FIS_8865102"),
-        ("sluis_eefde", "FIS_8860918", "FIS_30986757"),
-        ("sluis_born", "FIS_8868208", "FIS_8867148"),
-        ("sluis_maasbracht", "FIS_8861292", "FIS_8862583"),
-        ("sluis_heel", "FIS_8864929", "FIS_8865890"),
-        ("sluis_grave", "FIS_8861448", "FIS_8865198"),
-        ("kreekraksluizen", "FIS_8868181", "FIS_8867425"),
-        ("sluis_linne", "FIS_8864929", "FIS_8861324"),
+        (
+            "volkeraksluizen",
+            "FIS_8860743",
+            "FIS_8866727",
+            {"FIS_8860743", "FIS_8860870", "FIS_8866727", "FIS_8867153"},
+        ),
+        (
+            "krammersluizen",
+            "FIS_8864545",
+            "FIS_8866367",
+            {"FIS_8864545", "FIS_8866248"},
+        ),
+        (
+            "oranjesluizen",
+            "FIS_8864384",
+            "FIS_59275858",
+            {"FIS_8864384", "FIS_59275858"},
+        ),
+        (
+            "ijmuiden_sluizen",
+            "FIS_8864991",
+            "FIS_8861863",
+            {"FIS_8864991", "FIS_8861863"},
+        ),
+        (
+            "terneuzen_sluizen",
+            "FIS_8867489",
+            "FIS_8863105",
+            {"FIS_8867489", "FIS_8862858", "FIS_8863105"},
+        ),
+        (
+            "lorentzsluizen",
+            "FIS_8864239",
+            "FIS_8860933",
+            {"FIS_8864239", "FIS_8860933"},
+        ),
+        ("sluis_weurt", "FIS_8864666", "FIS_8865102", {"FIS_8864666", "FIS_8865102"}),
+        ("sluis_eefde", "FIS_8860918", "FIS_30986757", {"FIS_8860918", "FIS_30986757"}),
+        ("sluis_born", "FIS_8868208", "FIS_8867148", {"FIS_8868208", "FIS_8867148"}),
+        (
+            "sluis_maasbracht",
+            "FIS_8861292",
+            "FIS_8862583",
+            {"FIS_8861292", "FIS_8862583"},
+        ),
+        ("sluis_heel", "FIS_8864929", "FIS_8865890", {"FIS_8864929", "FIS_8865890"}),
+        ("sluis_grave", "FIS_8861448", "FIS_8865198", {"FIS_8861448", "FIS_8865198"}),
+        (
+            "kreekraksluizen",
+            "FIS_8868181",
+            "FIS_8867425",
+            {"FIS_8861380", "FIS_8867425"},
+        ),
+        ("sluis_linne", "FIS_8864929", "FIS_8861324", {"FIS_8864929", "FIS_8861324"}),
     ]
 
-    for fname, exp_u, exp_v in fixtures:
+    for fname, exp_u, exp_v, exp_boundaries in fixtures:
         with open(f"tests/data/fixtures/{fname}_fixture.pickle", "rb") as f:
             G = pickle.load(f)
         pu, pv = G.nodes[exp_u]["geometry"], G.nodes[exp_v]["geometry"]
@@ -243,15 +346,23 @@ def test_14_lock_complex_fixtures_domains():
             pt = _wkt.loads(geom) if isinstance(geom, str) else geom
             cname = str(c.get("name", "")).lower()
             name_rank = 0 if name_token in cname else 1
-            return (name_rank, pt.centroid.distance(mid))
+            rank = (name_rank, pt.centroid.distance(mid))
+            return rank
 
         best_c = min(complexes, key=_dist)
-        dom = extract_lock_complex_domain(G, best_c, overrides=overrides, max_hops=12)
-        assert dom.entry_node in G
-        assert dom.exit_node in G
-        assert dom.entry_node != dom.exit_node
-        assert dom.boundary_nodes
-        assert dom.split_nodes.issubset(G.nodes)
-        assert dom.merge_nodes.issubset(G.nodes)
-        assert len(dom.internal_edges) >= 1
-        assert dom.seed_edges.issubset(dom.internal_edges)
+
+        for active_overrides in ({}, overrides):
+            dom = extract_lock_complex_domain(
+                G, best_c, overrides=active_overrides, max_hops=12
+            )
+            assert dom.entry_node in G
+            assert dom.exit_node in G
+            assert dom.entry_node != dom.exit_node
+            assert dom.boundary_nodes == exp_boundaries, (
+                f"{fname} (overrides={bool(active_overrides)}): "
+                f"got {dom.boundary_nodes}, expected {exp_boundaries}"
+            )
+            assert dom.split_nodes.issubset(G.nodes)
+            assert dom.merge_nodes.issubset(G.nodes)
+            assert len(dom.internal_edges) >= 1
+            assert dom.seed_edges.issubset(dom.internal_edges)
