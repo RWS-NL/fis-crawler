@@ -52,6 +52,21 @@ def _edge_route_id(edge_data):
     return _normalize_id(edge_data.get("route_id", edge_data.get("RouteId")))
 
 
+def _resolve_graph_node(graph, raw_id):
+    """Resolve an integer or string junction ID against ``graph`` (supports ``FIS_`` prefix)."""
+    if graph is None or raw_id is None:
+        return None
+    if graph.has_node(raw_id):
+        return raw_id
+    str_id = str(raw_id)
+    if graph.has_node(str_id):
+        return str_id
+    fis_id = str_id if str_id.startswith("FIS_") else f"FIS_{str_id}"
+    if graph.has_node(fis_id):
+        return fis_id
+    return None
+
+
 def walk_to_streefpeil(
     graph, start_junction_id, max_hops=5, route_id=None, stop_nodes=None
 ):
@@ -80,16 +95,16 @@ def walk_to_streefpeil(
     Returns (value, hops) of the first edge carrying a ``streefpeil_nap``
     attribute, or (None, None) if none is found within ``max_hops``.
     """
-    if (
-        graph is None
-        or start_junction_id is None
-        or not graph.has_node(start_junction_id)
-    ):
+    start_node = _resolve_graph_node(graph, start_junction_id)
+    if graph is None or start_node is None:
         return None, None
 
-    stop_nodes = stop_nodes or set()
-    visited = {start_junction_id}
-    frontier = [start_junction_id]
+    raw_stops = stop_nodes or set()
+    resolved_stops = {
+        n for s in raw_stops if (n := _resolve_graph_node(graph, s)) is not None
+    }
+    visited = {start_node}
+    frontier = [start_node]
     for hop in range(max_hops):
         next_frontier = []
         for node in frontier:
@@ -100,7 +115,7 @@ def walk_to_streefpeil(
                 value = edge_data.get("streefpeil_nap")
                 if value is not None:
                     return value, hop + 1
-                if nbr in stop_nodes:
+                if nbr in resolved_stops:
                     # Edge into another lock's own junction checked above; do not
                     # traverse past it into that lock's pand.
                     continue

@@ -102,16 +102,26 @@ def _resolve_embedded_with_overrides(
         for _, row in chambers_gdf.iterrows():
             chambers_by_id[utils.stringify_id(row.get("id"))] = row
 
+    valid_opening_ids = {
+        utils.stringify_id(op.get("id"))
+        for br in enriched_bridges
+        for op in br.get("openings", [])
+        if op.get("id") is not None
+    }
+
     embedded: Dict[str, Dict[str, Any]] = {}
+    claimed_chambers = set()
     for op_id, ch_id in explicit.items():
         op_str = utils.stringify_id(op_id)
         ch_str = utils.stringify_id(ch_id)
-        if ch_str in chambers_by_id:
+        if op_str in valid_opening_ids and ch_str in chambers_by_id:
             embedded[op_str] = {"ch_id": ch_str, "ch_row": chambers_by_id[ch_str]}
+            claimed_chambers.add(ch_str)
 
     auto_embedded = identify_embedded_structures(enriched_locks, enriched_bridges)
     for op_str, match in auto_embedded.items():
-        if op_str not in embedded:
+        ch_str = utils.stringify_id(match.get("ch_id"))
+        if op_str not in embedded and ch_str not in claimed_chambers:
             embedded[op_str] = match
 
     return embedded
@@ -159,9 +169,22 @@ def integrate_complexes(
         op_id: utils.stringify_id(info["ch_id"])
         for op_id, info in embedded_bridges.items()
     }
+    merged_summary = [
+        {
+            "id": utils.stringify_id(comp.get("id")),
+            "name": comp.get("name"),
+            "disk_complex_id": comp.get("disk_complex_id"),
+            "member_lock_ids": [
+                utils.stringify_id(m.get("id"))
+                for m in comp.get("member_complexes", [comp])
+            ],
+            "domain": comp.get("domain"),
+        }
+        for comp in merged_complexes
+    ]
     payload = {
         "locks": enriched_locks,
-        "merged_complexes": merged_complexes,
+        "merged_complexes": merged_summary,
         "bridges": enriched_bridges,
         "embedded_bridges": embedded_serializable,
     }

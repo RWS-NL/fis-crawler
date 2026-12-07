@@ -31,62 +31,88 @@ def _collect_complex_geoms(lock, lock_chambers):
     return geoms
 
 
-def load_data(export_dir: pathlib.Path, disk_dir: pathlib.Path):
-    """Load necessary parquet files and normalize attributes."""
+def _read_geo_or_parquet(dir_path: pathlib.Path, stem: str):
+    """Read ``<stem>.geoparquet`` or ``<stem>.parquet`` with standardized ``geometry``."""
+    gpq = dir_path / f"{stem}.geoparquet"
+    pq = dir_path / f"{stem}.parquet"
 
-    def read_geo_or_parquet(dir_path, stem):
-        gpq = dir_path / f"{stem}.geoparquet"
-        pq = dir_path / f"{stem}.parquet"
+    if not gpq.exists() and not pq.exists():
+        raise FileNotFoundError(
+            f"Missing essential data: neither {gpq} nor {pq} exist."
+        )
 
-        if not gpq.exists() and not pq.exists():
-            raise FileNotFoundError(
-                f"Missing essential data: neither {gpq} nor {pq} exist."
-            )
+    if gpq.exists():
+        gdf = gpd.read_parquet(gpq)
+        if "Geometry" in gdf.columns and "geometry" not in gdf.columns:
+            gdf = gdf.rename(columns={"Geometry": "geometry"}).set_geometry("geometry")
+        elif "Geometry" in gdf.columns and "geometry" in gdf.columns:
+            gdf = gdf.drop(columns=["Geometry"]).set_geometry("geometry")
+        return gdf
 
-        if gpq.exists():
-            gdf = gpd.read_parquet(gpq)
-            # Standardize on lowercase 'geometry'
-            if "Geometry" in gdf.columns and "geometry" not in gdf.columns:
-                gdf = gdf.rename(columns={"Geometry": "geometry"}).set_geometry(
-                    "geometry"
-                )
-            elif "Geometry" in gdf.columns and "geometry" in gdf.columns:
-                # If both exist, drop the uppercase one and ensure lowercase is active
-                gdf = gdf.drop(columns=["Geometry"]).set_geometry("geometry")
-            return gdf
-
-        df = pd.read_parquet(pq)
-        # Standardize geometry column
-        if "Geometry" in df.columns:
-            geoms = df["Geometry"].apply(
+    df = pd.read_parquet(pq)
+    if "Geometry" in df.columns:
+        geoms = df["Geometry"].apply(
+            lambda x: wkt.loads(x) if isinstance(x, str) else x
+        )
+        df = df.drop(columns=["Geometry"])
+        if "geometry" in df.columns:
+            df = df.drop(columns=["geometry"])
+        gdf = gpd.GeoDataFrame(df, geometry=geoms, crs="EPSG:4326")
+        return gdf
+    if "geometry" in df.columns:
+        if df["geometry"].dtype == "object":
+            df["geometry"] = df["geometry"].apply(
                 lambda x: wkt.loads(x) if isinstance(x, str) else x
             )
-            df = df.drop(columns=["Geometry"])
-            # If 'geometry' also exists (e.g. as string), overwrite it with parsed geoms
-            if "geometry" in df.columns:
-                df = df.drop(columns=["geometry"])
-            return gpd.GeoDataFrame(df, geometry=geoms, crs="EPSG:4326")
-        elif "geometry" in df.columns:
-            # Standardize existing 'geometry' column (if it's WKT)
-            if df["geometry"].dtype == "object":
-                df["geometry"] = df["geometry"].apply(
-                    lambda x: wkt.loads(x) if isinstance(x, str) else x
-                )
-            return gpd.GeoDataFrame(df, geometry="geometry", crs="EPSG:4326")
-        return df
+        gdf = gpd.GeoDataFrame(df, geometry="geometry", crs="EPSG:4326")
+        return gdf
+    return df
 
-    locks = read_geo_or_parquet(export_dir, "lock")
-    chambers = read_geo_or_parquet(export_dir, "chamber")
-    subchambers = read_geo_or_parquet(export_dir, "subchamber")
-    isrs = read_geo_or_parquet(export_dir, "isrs")
-    fairways = read_geo_or_parquet(export_dir, "fairway")
-    berths = read_geo_or_parquet(export_dir, "berth")
-    sections = read_geo_or_parquet(export_dir, "section")
 
-    # Streefpeil (target level, m NAP) per fairway segment — used for boven/beneden
-    # determination (fis.lock.orientation). Kept raw (CamelCase columns), not run through
-    # normalize_attributes, since it has no schema.toml entry of its own and the
-    # matching code (fis.lock.orientation) expects the original FIS field names.
+def load_admin_data(export_dir: pathlib.Path) -> Dict[str, Any]:
+    """Load Stage 3 administrative FIS datasets (no DISK or fairway/section layers)."""
+    locks = _read_geo_or_parquet(export_dir, "lock")
+    chambers = _read_geo_or_parquet(export_dir, "chamber")
+    subchambers = _read_geo_or_parquet(export_dir, "subchamber")
+    isrs = _read_geo_or_parquet(export_dir, "isrs")
+    operatingtimes = _read_geo_or_parquet(export_dir, "operatingtimes")
+    bridges = _read_geo_or_parquet(export_dir, "bridge")
+    openings = _read_geo_or_parquet(export_dir, "opening")
+
+    schema = utils.load_schema()
+    locks = utils.normalize_attributes(locks, "locks", schema)
+    chambers = utils.normalize_attributes(chambers, "chambers", schema)
+    subchambers = utils.normalize_attributes(subchambers, "subchambers", schema)
+    isrs = utils.normalize_attributes(isrs, "isrs", schema)
+    operatingtimes = utils.normalize_attributes(
+        operatingtimes, "operatingtimes", schema
+    )
+    bridges = utils.normalize_attributes(bridges, "bridges", schema)
+    openings = utils.normalize_attributes(openings, "openings", schema)
+
+    ris_path = export_dir / "RisIndexNL.xlsx"
+    ris_df = load_ris_index(ris_path)
+
+    admin_data = {
+        "locks": locks,
+        "chambers": chambers,
+        "subchambers": subchambers,
+        "isrs": isrs,
+        "operatingtimes": operatingtimes,
+        "bridges": bridges,
+        "openings": openings,
+        "ris_df": ris_df,
+    }
+    return admin_data
+
+
+def load_data(export_dir: pathlib.Path, disk_dir: pathlib.Path):
+    """Load necessary parquet files and normalize attributes."""
+    admin_data = load_admin_data(export_dir)
+    fairways = _read_geo_or_parquet(export_dir, "fairway")
+    berths = _read_geo_or_parquet(export_dir, "berth")
+    sections = _read_geo_or_parquet(export_dir, "section")
+
     aimedlevel_path = export_dir / "aimedlevel.geoparquet"
     aimedlevel = gpd.read_parquet(aimedlevel_path) if aimedlevel_path.exists() else None
     if (
@@ -98,19 +124,12 @@ def load_data(export_dir: pathlib.Path, disk_dir: pathlib.Path):
             "geometry"
         )
 
-    # Load and normalize structures
     schema = utils.load_schema()
-    locks = utils.normalize_attributes(locks, "locks", schema)
-    chambers = utils.normalize_attributes(chambers, "chambers", schema)
-    subchambers = utils.normalize_attributes(subchambers, "subchambers", schema)
     berths = utils.normalize_attributes(berths, "berths", schema)
-    isrs = utils.normalize_attributes(isrs, "isrs", schema)
     sections = utils.normalize_attributes(sections, "sections", schema)
     fairways = utils.normalize_attributes(fairways, "fairways", schema)
 
-    disk_locks = read_geo_or_parquet(disk_dir, "schutsluis")
-
-    # Filter out ignored/historical DISK locks based on configuration mappings
+    disk_locks = _read_geo_or_parquet(disk_dir, "schutsluis")
     mappings = utils.load_lock_bridge_mappings()
     ignored_locks = mappings.get("ignored_disk_locks", {})
     if not disk_locks.empty and ignored_locks:
@@ -122,10 +141,8 @@ def load_data(export_dir: pathlib.Path, disk_dir: pathlib.Path):
             initial_count - len(disk_locks),
         )
 
-    brug_vast = read_geo_or_parquet(disk_dir, "brug_vast")
-    brug_beweegbaar = read_geo_or_parquet(disk_dir, "brug_beweegbaar")
-
-    # Combine bridges
+    brug_vast = _read_geo_or_parquet(disk_dir, "brug_vast")
+    brug_beweegbaar = _read_geo_or_parquet(disk_dir, "brug_beweegbaar")
     bridges_list = [brug_vast, brug_beweegbaar]
     disk_bridges = pd.concat(bridges_list, ignore_index=True)
     if isinstance(bridges_list[0], gpd.GeoDataFrame):
@@ -133,37 +150,16 @@ def load_data(export_dir: pathlib.Path, disk_dir: pathlib.Path):
             disk_bridges, geometry="geometry", crs=bridges_list[0].crs
         )
 
-    operatingtimes = read_geo_or_parquet(export_dir, "operatingtimes")
-    bridges = read_geo_or_parquet(export_dir, "bridge")
-    openings = read_geo_or_parquet(export_dir, "opening")
-
-    # Normalize bridges/openings/operatingtimes
-    operatingtimes = utils.normalize_attributes(
-        operatingtimes, "operatingtimes", schema
-    )
-    bridges = utils.normalize_attributes(bridges, "bridges", schema)
-    openings = utils.normalize_attributes(openings, "openings", schema)
-
-    # Load RIS Index
-    ris_path = export_dir / "RisIndexNL.xlsx"
-    ris_df = load_ris_index(ris_path)
-
-    return {
-        "locks": locks,
-        "chambers": chambers,
-        "subchambers": subchambers,
-        "isrs": isrs,
+    full_data = {
+        **admin_data,
         "fairways": fairways,
         "berths": berths,
         "sections": sections,
         "aimedlevel": aimedlevel,
         "disk_locks": disk_locks,
         "disk_bridges": disk_bridges,
-        "operatingtimes": operatingtimes,
-        "bridges": bridges,
-        "openings": openings,
-        "ris_df": ris_df,
     }
+    return full_data
 
 
 def match_disk_objects(lock, lock_chambers, disk_locks_rd, disk_bridges_rd):
@@ -511,9 +507,10 @@ def _find_connected_sections_optimized(
             fairway_data.get("start_junction_id"),
             fairway_data.get("end_junction_id"),
         ]:
-            if j_id and network_graph.has_node(j_id):
-                for nbr in network_graph.neighbors(j_id):
-                    edge_data = network_graph.get_edge_data(j_id, nbr)
+            j_node = orientation._resolve_graph_node(network_graph, j_id)
+            if j_node is not None:
+                for nbr in network_graph.neighbors(j_node):
+                    edge_data = network_graph.get_edge_data(j_node, nbr)
                     if edge_data:
                         # Support both CamelCase (original FIS) and snake_case (schema-mapped)
                         fid_val = edge_data.get(

@@ -7,12 +7,14 @@ from click.testing import CliRunner
 import geopandas as gpd
 import networkx as nx
 import pandas as pd
+import pytest
 from shapely.geometry import LineString, Point
 
 from fis import utils
 from fis.bridge.core import collect_bridge_complexes
 from fis.cli import cli
 from fis.dropins.integrate import integrate_complexes
+from fis.lock import orientation
 from fis.lock.core import collect_lock_complexes, load_data
 
 
@@ -189,15 +191,35 @@ def test_stage4_integration_uses_domain_and_bridge_chamber_mappings(tmp_path):
     assert (tmp_path / "integrated" / "integrated_complexes.json").exists()
 
 
+def test_resolve_boven_beneden_supports_fis_prefixed_graph():
+    G = nx.Graph()
+    G.add_edge("FIS_100", "FIS_101", streefpeil_nap=10.0)
+    G.add_edge("FIS_200", "FIS_201", streefpeil_nap=3.0)
+    res = orientation.resolve_boven_beneden(
+        {"start_junction_id": "100", "end_junction_id": "200"},
+        G,
+    )
+    assert res["split_side"] == "boven"
+    assert res["merge_side"] == "beneden"
+    assert res["split_streefpeil_nap"] == 10.0
+    assert res["merge_streefpeil_nap"] == 3.0
+
+
+_HAS_TEST_SUBSET = (
+    pathlib.Path("tests/data/fis-export").exists()
+    and pathlib.Path("tests/data/disk-export").exists()
+)
+
+
+@pytest.mark.skipif(not _HAS_TEST_SUBSET, reason="Requires tests/data subset exports")
 def test_cli_stage3_and_stage4_pipeline_on_test_subset(tmp_path):
     export_dir = pathlib.Path("tests/data/fis-export")
     disk_dir = pathlib.Path("tests/data/disk-export")
-    if not export_dir.exists() or not disk_dir.exists():
-        return
 
     lock_dir = tmp_path / "lock-schematization"
     bridge_dir = tmp_path / "bridge-schematization"
     integ_dir = tmp_path / "lock-integration"
+    dropins_dir = tmp_path / "dropins-schematization"
 
     # Build a tiny base graph covering the test subset
     data = load_data(export_dir, disk_dir)
@@ -226,8 +248,6 @@ def test_cli_stage3_and_stage4_pipeline_on_test_subset(tmp_path):
             "schematize",
             "--export-dir",
             str(export_dir),
-            "--disk-dir",
-            str(disk_dir),
             "--output-dir",
             str(lock_dir),
         ],
@@ -242,8 +262,6 @@ def test_cli_stage3_and_stage4_pipeline_on_test_subset(tmp_path):
             "schematize",
             "--export-dir",
             str(export_dir),
-            "--disk-dir",
-            str(disk_dir),
             "--output-dir",
             str(bridge_dir),
         ],
@@ -272,3 +290,20 @@ def test_cli_stage3_and_stage4_pipeline_on_test_subset(tmp_path):
     )
     assert res3.exit_code == 0, res3.output
     assert (integ_dir / "integrated_complexes.json").exists()
+
+    res4 = runner.invoke(
+        cli,
+        [
+            "dropins",
+            "schematize",
+            "--export-dir",
+            str(export_dir),
+            "--integrated-json",
+            str(integ_dir / "integrated_complexes.json"),
+            "--output-dir",
+            str(dropins_dir),
+            "--no-harbours",
+        ],
+    )
+    assert res4.exit_code == 0, res4.output
+    assert (dropins_dir / "nodes.geoparquet").exists()

@@ -9,7 +9,7 @@ import geopandas as gpd
 
 from fis import utils
 from fis.bridge.core import collect_bridge_complexes
-from fis.lock.core import load_data
+from fis.lock.core import load_admin_data
 
 logger = logging.getLogger(__name__)
 
@@ -113,12 +113,6 @@ def build_openings_gdf(complexes) -> gpd.GeoDataFrame:
     help="Directory containing FIS parquet exports.",
 )
 @click.option(
-    "--disk-dir",
-    type=click.Path(path_type=pathlib.Path),
-    default="output/disk-export",
-    help="Directory containing DISK parquet exports.",
-)
-@click.option(
     "--output-dir",
     type=click.Path(path_type=pathlib.Path),
     default="output/bridge-schematization",
@@ -126,11 +120,10 @@ def build_openings_gdf(complexes) -> gpd.GeoDataFrame:
 )
 def schematize(
     export_dir: pathlib.Path,
-    disk_dir: pathlib.Path,
     output_dir: pathlib.Path,
 ) -> None:
     """Stage 3: Collect administrative bridge complexes and write bridge_complexes.json."""
-    data = load_data(export_dir, disk_dir)
+    data = load_admin_data(export_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     result = collect_bridge_complexes(data)

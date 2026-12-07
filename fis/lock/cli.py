@@ -6,7 +6,7 @@ import pathlib
 import click
 
 from fis import utils
-from fis.lock.core import collect_lock_complexes, load_data
+from fis.lock.core import collect_lock_complexes, load_admin_data
 from fis.lock.graph import (
     build_chambers_gdf,
     build_locks_gdf,
@@ -30,12 +30,6 @@ def cli():
     help="Directory containing input parquet files.",
 )
 @click.option(
-    "--disk-dir",
-    type=click.Path(path_type=pathlib.Path),
-    default="output/disk-export",
-    help="Directory containing exported DISK parquet files.",
-)
-@click.option(
     "--output-dir",
     type=click.Path(path_type=pathlib.Path),
     default="output/lock-schematization",
@@ -43,11 +37,10 @@ def cli():
 )
 def schematize(
     export_dir: pathlib.Path,
-    disk_dir: pathlib.Path,
     output_dir: pathlib.Path,
 ) -> None:
     """Stage 3: Collect administrative lock complexes and write lock_complexes.json."""
-    data = load_data(export_dir, disk_dir)
+    data = load_admin_data(export_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     result = collect_lock_complexes(data)
