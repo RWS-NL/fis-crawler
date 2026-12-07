@@ -58,7 +58,7 @@ def integrate(
     base_graph: pathlib.Path,
     output_dir: pathlib.Path,
 ) -> None:
-    """Integrate administrative lock/bridge JSONs with spatial data and base graph."""
+    """Run spatial enrichment, boundary detection, and bridge-to-lock integration."""
     import pickle
     from fis.lock.core import load_data
 

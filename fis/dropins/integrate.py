@@ -1,4 +1,4 @@
-"""Complex integration orchestrator: spatial & graph-aware lock/bridge integration."""
+"""Complex integration orchestrator: spatial enrichment, boundary detection, and bridge injection."""
 
 from __future__ import annotations
 
@@ -49,12 +49,12 @@ def _serialize_domain(domain: LockComplexDomain) -> Dict[str, Any]:
     return payload
 
 
-def _resolve_domains(
+def _detect_complex_boundaries(
     enriched_locks: List[Dict[str, Any]],
     base_graph: Any,
     overrides: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Group locks by ``disk_complex_id`` and resolve graph domains when ``base_graph`` is given."""
+    """Boundary detection: group locks by ``disk_complex_id`` and resolve graph domains."""
     merged = merge_complexes_by_disk_id(enriched_locks)
     if base_graph is None:
         return merged
@@ -62,6 +62,7 @@ def _resolve_domains(
     if overrides is None:
         overrides = load_lock_complex_overrides()
 
+    logger.info("Running boundary detection for %d lock complexes...", len(merged))
     domains_by_lock_id: Dict[str, Dict[str, Any]] = {}
     for comp in merged:
         try:
@@ -70,7 +71,7 @@ def _resolve_domains(
             )
         except ValueError as exc:
             logger.warning(
-                "Domain discovery skipped for complex %s: %s",
+                "Boundary detection skipped for complex %s: %s",
                 comp.get("id"),
                 exc,
             )
@@ -87,6 +88,11 @@ def _resolve_domains(
         if lid in domains_by_lock_id:
             lk["domain"] = domains_by_lock_id[lid]
 
+    logger.info(
+        "Boundary detection resolved domains for %d/%d lock complexes.",
+        sum(1 for c in merged if "domain" in c),
+        len(merged),
+    )
     return merged
 
 
@@ -151,12 +157,12 @@ def integrate_complexes(
     base_graph: Any = None,
     output_dir: Optional[pathlib.Path] = None,
 ) -> Dict[str, Any]:
-    """Integrate administrative lock & bridge JSONs with spatial data and base graph."""
+    """Integrate lock & bridge JSONs: spatial enrichment, boundary detection, and bridge injection."""
     enriched_locks = enrich_lock_complexes_spatial(
         admin_locks, data, network_graph=base_graph
     )
     enriched_bridges = enrich_bridge_complexes_spatial(admin_bridges, data)
-    merged_complexes = _resolve_domains(enriched_locks, base_graph)
+    merged_complexes = _detect_complex_boundaries(enriched_locks, base_graph)
 
     embedded_bridges = _resolve_embedded_with_overrides(
         enriched_locks, enriched_bridges
