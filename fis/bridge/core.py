@@ -1,49 +1,36 @@
-from typing import List, Dict, Any
+"""Bridge administrative collection and spatial enrichment."""
+
+from typing import Any, Dict, List
 
 import geopandas as gpd
 import pandas as pd
 from tqdm import tqdm
+
 from fis import settings
-from fis.utils import sanitize_attrs
+from fis.utils import sanitize_attrs, stringify_id
 
 
-def group_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
-    """
-    Groups FIS Bridges with their Openings, Sections, and Operating Times.
-    Also spatially matches them to DISK physical bridge structures.
-    """
-    bridges_df = data["bridges"]
+def collect_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
+    """Pure administrative collection of FIS bridges, openings, and schedules."""
+    bridges_gdf = data["bridges"]
     openings_df = data["openings"]
-    sections_gdf = data["sections"]
-    disk_bridges = data["disk_bridges"]
     operatingtimes = data["operatingtimes"]
-    complexes = []
 
-    # Map operating times
-    op_times_map = {}
-    if not operatingtimes.empty:
+    op_times_map: Dict[Any, Dict] = {}
+    if operatingtimes is not None and not operatingtimes.empty:
         for _, row in operatingtimes.iterrows():
             if pd.notna(row["id"]):
-                op_id = row["id"]
-                op_times_map[op_id] = {
+                op_times_map[row["id"]] = {
                     "normal_schedules": row["normal_schedules"],
                     "holiday_schedules": row["holiday_schedules"],
                     "exception_schedules": row["exception_schedules"],
                 }
 
-    # Pre-project DISK bridges for spatial intersection matching
-    disk_bridges_rd = disk_bridges.to_crs(settings.PROJECTED_CRS)
-
-    # Pre-project sections for spatial matching
-    sections_rd = sections_gdf.to_crs(settings.PROJECTED_CRS)
-
-    # Expect GeoDataFrames at this stage
-    bridges_gdf = bridges_df
-
+    admin_bridges: List[Dict] = []
     for _, bridge in tqdm(
         bridges_gdf.iterrows(),
         total=len(bridges_gdf),
-        desc="Processing bridges",
+        desc="Collecting bridges",
         mininterval=2.0,
     ):
         bridge_id = bridge["id"]
@@ -52,14 +39,11 @@ def group_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
         bridge_data["feature_type"] = "bridge"
         bridge_data["geometry"] = bridge.geometry.wkt if bridge.geometry else None
 
-        # Related openings
-        bridge_openings = []
+        bridge_openings: List[Dict] = []
         openings_match = openings_df[openings_df["parent_id"] == bridge_id]
         for _, op in openings_match.iterrows():
             op_data = sanitize_attrs(op)
             op_data["id"] = op["id"]
-
-            # Restore opening geometry (stripped by sanitize_attrs)
             geom_val = op.get("geometry")
             if pd.notna(geom_val):
                 if hasattr(geom_val, "wkt"):
@@ -67,22 +51,46 @@ def group_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
                 elif isinstance(geom_val, str):
                     op_data["geometry"] = geom_val
 
-            # Operating times for this opening
             if pd.notna(op["operating_times_id"]):
                 op_time_id = op["operating_times_id"]
                 if op_time_id in op_times_map:
                     op_data["operating_times"] = op_times_map[op_time_id]
-
             bridge_openings.append(op_data)
-        bridge_data["openings"] = bridge_openings
 
-        # Match sections
-        intersecting_sections = []
+        bridge_data["openings"] = bridge_openings
+        admin_bridges.append(bridge_data)
+
+    return admin_bridges
+
+
+def enrich_bridge_complexes_spatial(
+    admin_bridges: List[Dict], data: Dict[str, Any]
+) -> List[Dict]:
+    """Spatial enrichment: attach intersecting sections and DISK bridge structures."""
+    bridges_gdf = data["bridges"]
+    sections_gdf = data["sections"]
+    disk_bridges = data["disk_bridges"]
+
+    disk_bridges_rd = disk_bridges.to_crs(settings.PROJECTED_CRS)
+    sections_rd = sections_gdf.to_crs(settings.PROJECTED_CRS)
+    bridges_by_id = {stringify_id(row["id"]): row for _, row in bridges_gdf.iterrows()}
+
+    enriched: List[Dict] = []
+    for admin in tqdm(
+        admin_bridges,
+        total=len(admin_bridges),
+        desc="Enriching bridges",
+        mininterval=2.0,
+    ):
+        bridge_row = bridges_by_id.get(stringify_id(admin["id"]))
+        if bridge_row is None:
+            enriched.append(dict(admin))
+            continue
+
+        intersecting_sections: List[Dict] = []
         matched_section_ids = set()
 
-        # 1. Attribute-based matching (section_id, fairway_id)
-        # Match directly by section_id
-        fsid = bridge["section_id"]
+        fsid = bridge_row["section_id"]
         if pd.notna(fsid):
             matches = sections_gdf[sections_gdf["id"] == fsid]
             for _, sec in matches.iterrows():
@@ -94,27 +102,15 @@ def group_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
                     intersecting_sections.append(s_data)
                     matched_section_ids.add(sid)
 
-        # Match by fairway_id (as context)
-        fid = bridge["fairway_id"]
-        if pd.notna(fid):
-            matches = sections_gdf[sections_gdf["fairway_id"] == fid]
-            for _, sec in matches.iterrows():
-                sid = sec["id"]
-                # We don't automatically add all fairway sections,
-                # but we keep this for context if needed.
-                pass
-
-        # 2. Spatial match (using settings buffer for robustness)
-        if bridge.geometry:
+        matched_disk: List[Dict] = []
+        if bridge_row.geometry:
             bridge_geom_rd = (
-                gpd.GeoSeries([bridge.geometry], crs="EPSG:4326")
+                gpd.GeoSeries([bridge_row.geometry], crs="EPSG:4326")
                 .to_crs(settings.PROJECTED_CRS)
                 .iloc[0]
             )
-            bridge_buf = bridge_geom_rd.buffer(settings.BRIDGE_SECTION_MATCH_BUFFER_M)
-
-            mask = sections_rd.intersects(bridge_buf)
-            for _, sec in sections_gdf[mask].iterrows():
+            sec_buf = bridge_geom_rd.buffer(settings.BRIDGE_SECTION_MATCH_BUFFER_M)
+            for _, sec in sections_gdf[sections_rd.intersects(sec_buf)].iterrows():
                 sid = sec["id"]
                 if sid not in matched_section_ids:
                     s_data = sanitize_attrs(sec)
@@ -123,23 +119,22 @@ def group_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
                     intersecting_sections.append(s_data)
                     matched_section_ids.add(sid)
 
-        bridge_data["sections"] = intersecting_sections
-
-        # Spatially match DISK structures (using settings buffer)
-        matched_disk = []
-        if bridge.geometry:
-            bridge_geom_rd = (
-                gpd.GeoSeries([bridge.geometry], crs="EPSG:4326")
-                .to_crs(settings.PROJECTED_CRS)
-                .iloc[0]
-            )
-            bridge_buf = bridge_geom_rd.buffer(settings.DISK_MATCH_BUFFER_BRIDGE_M)
-
-            mask = disk_bridges_rd.intersects(bridge_buf)
-            for _, db in disk_bridges[mask].iterrows():
+            disk_buf = bridge_geom_rd.buffer(settings.DISK_MATCH_BUFFER_BRIDGE_M)
+            for _, db in disk_bridges[disk_bridges_rd.intersects(disk_buf)].iterrows():
                 matched_disk.append(sanitize_attrs(db))
-        bridge_data["disk_bridges"] = matched_disk
 
-        complexes.append(bridge_data)
+        enriched_bridge = {
+            **admin,
+            "sections": intersecting_sections,
+            "disk_bridges": matched_disk,
+        }
+        enriched.append(enriched_bridge)
 
-    return complexes
+    return enriched
+
+
+def group_bridge_complexes(data: Dict[str, Any]) -> List[Dict]:
+    """Group FIS Bridges with their Openings, Sections, Operating Times, and DISK structures."""
+    admin_bridges = collect_bridge_complexes(data)
+    enriched = enrich_bridge_complexes_spatial(admin_bridges, data)
+    return enriched

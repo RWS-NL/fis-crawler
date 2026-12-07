@@ -1,8 +1,11 @@
+import json
 import click
 import pathlib
 import logging
 
+from fis import utils
 from fis.dropins.core import build_integrated_dropins_graph
+from fis.dropins.integrate import integrate_complexes
 
 logger = logging.getLogger(__name__)
 
@@ -11,6 +14,72 @@ logger = logging.getLogger(__name__)
 def dropins_cli():
     """Tools for integrated drop-ins in FIS."""
     pass
+
+
+@dropins_cli.command()
+@click.option(
+    "--lock-json",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default="output/lock-schematization/lock_complexes.json",
+    help="Administrative lock_complexes.json from lock collection.",
+)
+@click.option(
+    "--bridge-json",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default="output/bridge-schematization/bridge_complexes.json",
+    help="Administrative bridge_complexes.json from bridge collection.",
+)
+@click.option(
+    "--export-dir",
+    type=click.Path(exists=True, path_type=pathlib.Path),
+    default="output/fis-export",
+)
+@click.option(
+    "--disk-dir",
+    type=click.Path(path_type=pathlib.Path),
+    default="output/disk-export",
+)
+@click.option(
+    "--base-graph",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default=None,
+    help="Base network graph pickle used for domain traversal and orientation.",
+)
+@click.option(
+    "--output-dir",
+    type=click.Path(path_type=pathlib.Path),
+    default="output/lock-integration",
+)
+def integrate(
+    lock_json: pathlib.Path,
+    bridge_json: pathlib.Path,
+    export_dir: pathlib.Path,
+    disk_dir: pathlib.Path,
+    base_graph: pathlib.Path,
+    output_dir: pathlib.Path,
+) -> None:
+    """Run spatial enrichment, boundary detection, and bridge-to-lock integration."""
+    import pickle
+    from fis.lock.core import load_data
+
+    with open(lock_json, "r", encoding="utf-8") as f:
+        admin_locks = json.load(f)
+    with open(bridge_json, "r", encoding="utf-8") as f:
+        admin_bridges = json.load(f)
+    data = load_data(export_dir, disk_dir)
+
+    loaded_base_graph = None
+    if base_graph is not None:
+        with open(base_graph, "rb") as f:
+            loaded_base_graph = pickle.load(f)
+
+    integrate_complexes(
+        admin_locks,
+        admin_bridges,
+        data,
+        base_graph=loaded_base_graph,
+        output_dir=output_dir,
+    )
 
 
 @dropins_cli.command()
@@ -63,6 +132,12 @@ def dropins_cli():
     default=None,
     help="Optional enriched/merged graph.pickle to splice drop-ins into, preserving enriched attributes and border links.",
 )
+@click.option(
+    "--integrated-json",
+    type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path),
+    default=None,
+    help="Optional integrated_complexes.json to reuse pre-integrated locks and bridges.",
+)
 def schematize(
     export_dir,
     disk_dir,
@@ -73,6 +148,7 @@ def schematize(
     include_harbours,
     source,
     base_graph,
+    integrated_json,
 ):
     """Integrate locks and bridges into fairways globally."""
     bbox_tuple = None
@@ -98,19 +174,39 @@ def schematize(
             openings,
         ) = load_dropins_with_explicit_linking(export_dir, bbox=bbox_tuple)
     else:
-        if disk_dir is None or not disk_dir.exists():
-            raise click.BadParameter(
-                f"Disk directory '{disk_dir}' does not exist. It is required for source='fis'.",
-                param_hint="--disk-dir",
+        if integrated_json is not None:
+            from fis.dropins.io import df_to_wkt_records
+            from fis.lock.core import _read_geo_or_parquet
+
+            with open(integrated_json, "r", encoding="utf-8") as f:
+                integrated = json.load(f)
+            lock_complexes = integrated.get("locks", [])
+            bridge_complexes = integrated.get("bridges", [])
+            schema = utils.load_schema()
+            sections = utils.normalize_attributes(
+                _read_geo_or_parquet(export_dir, "section"), "sections", schema
             )
-        (
-            lock_complexes,
-            bridge_complexes,
-            terminals,
-            berths,
-            sections,
-            openings,
-        ) = load_dropins_with_spatial_matching(export_dir, disk_dir, bbox=bbox_tuple)
+            openings = utils.normalize_attributes(
+                _read_geo_or_parquet(export_dir, "opening"), "openings", schema
+            )
+            terminals = df_to_wkt_records(_read_geo_or_parquet(export_dir, "terminal"))
+            berths = df_to_wkt_records(_read_geo_or_parquet(export_dir, "berth"))
+        else:
+            if disk_dir is None or not disk_dir.exists():
+                raise click.BadParameter(
+                    f"Disk directory '{disk_dir}' does not exist. It is required for source='fis'.",
+                    param_hint="--disk-dir",
+                )
+            (
+                lock_complexes,
+                bridge_complexes,
+                terminals,
+                berths,
+                sections,
+                openings,
+            ) = load_dropins_with_spatial_matching(
+                export_dir, disk_dir, bbox=bbox_tuple
+            )
         if include_harbours:
             from fis.dropins.harbours import load_harbour_dropins
 

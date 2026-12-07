@@ -46,7 +46,7 @@ FIS_SECTIONS = pathlib.Path("output/fis-export/section.geoparquet")
 EURIS_DIR = pathlib.Path("output/euris-export")
 AIMED_LEVELS = pathlib.Path("output/fis-export/aimedlevel.geoparquet")
 AIMED_WATERLEVELS = pathlib.Path("output/fis-export/aimedwaterlevel.geoparquet")
-LOCK_NODES = pathlib.Path("output/lock-schematization/nodes.geoparquet")
+LOCK_NODES = pathlib.Path("output/lock-integration/nodes.geoparquet")
 
 
 def find_euris_chambers(euris_dir=EURIS_DIR, country="NL"):

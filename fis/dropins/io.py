@@ -101,24 +101,10 @@ def load_dropins_with_spatial_matching(
     bridge_complexes = group_bridges(data)
 
     logger.info("Preparing Terminals...")
-    terminals_list = []
-    for _, row in data["terminals"].iterrows():
-        term_dict = row.to_dict()
-        if "Id" in term_dict:
-            term_dict["id"] = term_dict.pop("Id")
-        if "geometry" in term_dict and hasattr(term_dict["geometry"], "wkt"):
-            term_dict["geometry"] = term_dict["geometry"].wkt
-        terminals_list.append(term_dict)
+    terminals_list = df_to_wkt_records(data["terminals"])
 
     logger.info("Preparing Berths...")
-    berths_list = []
-    for _, row in data["berths"].iterrows():
-        berth_dict = row.to_dict()
-        if "Id" in berth_dict:
-            berth_dict["id"] = berth_dict.pop("Id")
-        if "geometry" in berth_dict and hasattr(berth_dict["geometry"], "wkt"):
-            berth_dict["geometry"] = berth_dict["geometry"].wkt
-        berths_list.append(berth_dict)
+    berths_list = df_to_wkt_records(data["berths"])
 
     return (
         lock_complexes,
@@ -128,6 +114,19 @@ def load_dropins_with_spatial_matching(
         data["sections"],
         data["openings"],
     )
+
+
+def df_to_wkt_records(df: pd.DataFrame) -> List[Dict]:
+    """Convert a DataFrame/GeoDataFrame to list of dicts with lowercase ``id`` and WKT geometry."""
+    records: List[Dict] = []
+    for _, row in df.iterrows():
+        rec = row.to_dict()
+        if "Id" in rec:
+            rec["id"] = rec.pop("Id")
+        if "geometry" in rec and hasattr(rec["geometry"], "wkt"):
+            rec["geometry"] = rec["geometry"].wkt
+        records.append(rec)
+    return records
 
 
 def export_graph(

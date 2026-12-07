@@ -90,13 +90,16 @@ merge-graphs: build-graphs logs-dir
 	uv run python -m fis.cli graph merge 2>&1 | tee output/logs/merge-graphs.log
 
 # --- Schematization ---
-schematize: schematize-lock schematize-bridge schematize-dropins
+schematize: schematize-lock schematize-bridge integrate-complexes schematize-dropins
 
-schematize-lock: merge-graphs logs-dir
-	uv run python -m fis.cli lock schematize --fis-graph output/fis-graph/graph.pickle 2>&1 | tee output/logs/schematize-lock.log
+schematize-lock: crawl-fis logs-dir
+	uv run python -m fis.cli lock schematize 2>&1 | tee output/logs/schematize-lock.log
 
-schematize-bridge: merge-graphs logs-dir
+schematize-bridge: crawl-fis logs-dir
 	uv run python -m fis.cli bridge schematize 2>&1 | tee output/logs/schematize-bridge.log
+
+integrate-complexes: schematize-lock schematize-bridge crawl-disk merge-graphs logs-dir
+	uv run python -m fis.cli dropins integrate --base-graph output/merged-graph/graph.pickle 2>&1 | tee output/logs/integrate-complexes.log
 
 schematize-dropins: schematize-dropins-fis-detailed schematize-dropins-fis-simplified schematize-dropins-euris
 
