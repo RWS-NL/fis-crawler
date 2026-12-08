@@ -1,16 +1,40 @@
 import pathlib
+import pickle
+
 import geopandas as gpd
-import pandas as pd
 import networkx as nx
+import pandas as pd
 import pytest
+
 from fis.dropins.core import build_integrated_dropins_graph
 from fis.dropins.io import load_dropins_with_spatial_matching
+
+_STAGE5_SIMPLIFIED_PICKLE = pathlib.Path(
+    "output/dropins-fis-simplified-stage5/graph.pickle"
+)
+
+SIMPLIFIED_14_CASES = [
+    ("volkeraksluizen", "FIS_8860743", "FIS_8866727"),
+    ("krammersluizen", "FIS_8864545", "FIS_8866248"),
+    ("oranjesluizen", "FIS_8864384", "FIS_59275858"),
+    ("ijmuiden_sluizen", "FIS_8864991", "FIS_8861863"),
+    ("terneuzen_sluizen", "FIS_8867489", "FIS_8863105"),
+    ("lorentzsluizen", "FIS_8864239", "FIS_8860933"),
+    ("sluis_weurt", "FIS_8864666", "FIS_8865102"),
+    ("sluis_eefde", "FIS_8860918", "FIS_30986757"),
+    ("sluis_born", "FIS_8868208", "FIS_8867148"),
+    ("sluis_maasbracht", "FIS_8861292", "FIS_8862583"),
+    ("sluis_heel", "FIS_8864929", "FIS_8865890"),
+    ("sluis_grave", "FIS_8861448", "FIS_8865198"),
+    ("kreekraksluizen", "FIS_8861380", "FIS_8867425"),
+    ("sluis_linne", "FIS_8864929", "FIS_8861324"),
+]
 
 
 @pytest.fixture
 def simplified_graph(tmp_path):
     """
-    Generate a simplified graph from the test data subset.
+    Generate a simplified undirected graph from the test data subset.
     """
     export_dir = pathlib.Path("tests/data/fis-export")
     disk_dir = pathlib.Path("tests/data/disk-export")
@@ -41,29 +65,37 @@ def simplified_graph(tmp_path):
     )
 
     edges = gpd.read_parquet(output_dir / "edges.geoparquet")
-    G = nx.DiGraph()
-    for _, edge in edges.iterrows():
-        if pd.notna(edge.source_node) and pd.notna(edge.target_node):
-            G.add_edge(edge.source_node, edge.target_node, **edge.to_dict())
+    with open(output_dir / "graph.pickle", "rb") as f:
+        G = pickle.load(f)
+    assert not G.is_directed(), "Expected undirected graph in simplified mode"
     return G, edges
+
+
+@pytest.fixture(scope="module")
+def stage5_simplified_graph():
+    """Load the full Stage 5 simplified undirected graph if generated."""
+    if not _STAGE5_SIMPLIFIED_PICKLE.exists():
+        pytest.skip(
+            "Requires full Stage 5 simplified graph in output/dropins-fis-simplified-stage5/graph.pickle"
+        )
+    with open(_STAGE5_SIMPLIFIED_PICKLE, "rb") as f:
+        G = pickle.load(f)
+    assert not G.is_directed(), "Expected undirected graph in Stage 5 simplified mode"
+    return G
 
 
 def test_simplified_bridge_attributes(simplified_graph):
     """
     Verify that standalone bridges are simplified and have aggregated attributes.
     """
-    G, edges = simplified_graph
+    _, edges = simplified_graph
 
-    # Erasmusbrug is not in the Volkerak/Krammer subset,
-    # but there are standalone bridges in that area.
-    # Let's find a bridge passage.
     bridge_passages = edges[edges["segment_type"] == "bridge_passage"]
     assert len(bridge_passages) > 0, "No bridge passages found in simplified graph"
 
     for _, edge in bridge_passages.iterrows():
         assert edge.structure_type == "bridge"
         assert pd.notna(edge.structure_id)
-        # Check for aggregated dimensions (at least one should be present)
         assert "dim_width" in edge or "dim_height" in edge
         assert pd.notna(edge.constituent_ids)
 
@@ -81,19 +113,15 @@ def test_simplified_lock_topology(simplified_graph):
         assert edge.structure_type == "lock"
         assert pd.notna(edge.structure_id)
 
-        # In simplified mode, there should be no "chamber_start" or "opening_start" nodes
-        # for this lock in the global graph.
-        # (Though they might exist if other tests ran, but here we have a fresh G).
-        nodes = list(G.nodes)
-        for node in nodes:
-            if not isinstance(node, str):
-                continue
-            assert not node.startswith("chamber_"), (
-                f"Micro-node {node} should not exist in simplified mode"
-            )
-            assert not node.startswith("opening_"), (
-                f"Micro-node {node} should not exist in simplified mode"
-            )
+    for node in G.nodes:
+        if not isinstance(node, str):
+            continue
+        assert not node.startswith("chamber_"), (
+            f"Micro-node {node} should not exist in simplified mode"
+        )
+        assert not node.startswith("opening_"), (
+            f"Micro-node {node} should not exist in simplified mode"
+        )
 
 
 def test_simplified_connectivity(simplified_graph):
@@ -102,10 +130,36 @@ def test_simplified_connectivity(simplified_graph):
     """
     G, edges = simplified_graph
 
-    # Find a lock passage and verify we can go from its split to its merge
     lock_passages = edges[edges["segment_type"] == "lock_passage"]
     sample_lock = lock_passages.iloc[0]
 
     assert nx.has_path(G, sample_lock.source_node, sample_lock.target_node)
     path = nx.shortest_path(G, sample_lock.source_node, sample_lock.target_node)
-    assert len(path) == 2  # Direct edge in simplified mode
+    assert len(path) == 2
+
+
+@pytest.mark.parametrize(
+    "name,entry_node,exit_node",
+    SIMPLIFIED_14_CASES,
+    ids=[c[0] for c in SIMPLIFIED_14_CASES],
+)
+def test_14_complexes_simplified_undirected_routes(
+    stage5_simplified_graph, name, entry_node, exit_node
+):
+    """Verify all 14 reference complexes collapse to direct undirected edges in simplified mode."""
+    G = stage5_simplified_graph
+
+    assert entry_node in G, f"{name}: entry_node {entry_node} missing"
+    assert exit_node in G, f"{name}: exit_node {exit_node} missing"
+    assert nx.has_path(G, entry_node, exit_node), (
+        f"{name}: no undirected path between {entry_node} and {exit_node}"
+    )
+
+    path = nx.shortest_path(G, entry_node, exit_node)
+    assert len(path) == 2, (
+        f"{name}: expected direct simplified edge between {entry_node} and {exit_node}, got {path}"
+    )
+    edge_data = G[entry_node][exit_node]
+    assert edge_data.get("structure_type") == "lock", (
+        f"{name}: expected structure_type='lock', got {edge_data.get('structure_type')}"
+    )

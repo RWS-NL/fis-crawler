@@ -335,22 +335,44 @@ class GraphValidator:
         logger.info("Checking drop-in schematization health...")
 
         found_locks = any(
-            d.get("feature_type") == "lock" for _, d in self.graph.nodes(data=True)
+            d.get("feature_type") == "lock" or d.get("structure_type") == "lock"
+            for _, d in self.graph.nodes(data=True)
+        ) or any(
+            d.get("structure_type") == "lock" for _, _, d in self.graph.edges(data=True)
         )
         found_bridges = any(
-            d.get("feature_type") == "bridge" for _, d in self.graph.nodes(data=True)
+            d.get("feature_type") == "bridge" or d.get("structure_type") == "bridge"
+            for _, d in self.graph.nodes(data=True)
+        ) or any(
+            d.get("structure_type") == "bridge"
+            for _, _, d in self.graph.edges(data=True)
         )
         found_openings = any(
             d.get("feature_type") == "bridge_opening"
+            or d.get("node_type") in ("opening_start", "opening_end")
             for _, d in self.graph.nodes(data=True)
         )
         found_chambers = any(
-            d.get("feature_type") == "chamber" for _, d in self.graph.nodes(data=True)
+            d.get("feature_type") == "chamber"
+            or d.get("node_type") in ("chamber_start", "chamber_end")
+            for _, d in self.graph.nodes(data=True)
         )
 
-        # Count splicing artifacts
+        # Count splicing artifacts (legacy is_splice flag or Stage 5 spliced segment types)
+        stage5_segment_types = {
+            "chamber_route",
+            "chamber_approach",
+            "chamber_exit",
+            "lock_passage",
+            "bridge_passage",
+            "bridge_approach",
+            "bridge_exit",
+            "approach_or_exit",
+        }
         splices = sum(
-            1 for _, _, d in self.graph.edges(data=True) if d.get("is_splice")
+            1
+            for _, _, d in self.graph.edges(data=True)
+            if d.get("is_splice") or d.get("segment_type") in stage5_segment_types
         )
 
         dropins_health = {
