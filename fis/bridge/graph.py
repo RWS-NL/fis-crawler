@@ -295,13 +295,20 @@ def build_graph_features(complexes):
 
     for c in complexes:
         bridge_id = utils.stringify_id(c["id"])
-        split_node_id = f"bridge_{bridge_id}_split"
-        merge_node_id = f"bridge_{bridge_id}_merge"
+        spliced = c.get("spliced_domain")
+        if spliced:
+            split_node_id = spliced["entry_node"]
+            merge_node_id = spliced["exit_node"]
+            split_point = wkt.loads(spliced["entry_point"])
+            merge_point = wkt.loads(spliced["exit_point"])
+        else:
+            split_node_id = f"bridge_{bridge_id}_split"
+            merge_node_id = f"bridge_{bridge_id}_merge"
 
-        split_point, merge_point, junction_features = _build_split_merge_nodes(
-            c, bridge_id, split_node_id, merge_node_id
-        )
-        features.extend(junction_features)
+            split_point, merge_point, junction_features = _build_split_merge_nodes(
+                c, bridge_id, split_node_id, merge_node_id
+            )
+            features.extend(junction_features)
 
         openings = c.get("openings", []) or [
             {

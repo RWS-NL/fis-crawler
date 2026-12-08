@@ -218,29 +218,36 @@ def build_graph_features(complexes):
 
         # Nodes and Fairway Segments
         lock_id = utils.stringify_id(c["id"])
-        split_node_id = f"lock_{lock_id}_split"
-        merge_node_id = f"lock_{lock_id}_merge"
+        spliced = c.get("spliced_domain")
+        if spliced:
+            split_node_id = spliced["entry_node"]
+            merge_node_id = spliced["exit_node"]
+            split_point = wkt.loads(spliced["entry_point"])
+            merge_point = wkt.loads(spliced["exit_point"])
+        else:
+            split_node_id = f"lock_{lock_id}_split"
+            merge_node_id = f"lock_{lock_id}_merge"
 
-        # Pre-calculate points
-        split_point = None
-        if c.get("geometry_before_wkt"):
-            g_before = wkt.loads(c["geometry_before_wkt"])
-            split_point = Point(g_before.coords[-1])
+            # Pre-calculate points
+            split_point = None
+            if c.get("geometry_before_wkt"):
+                g_before = wkt.loads(c["geometry_before_wkt"])
+                split_point = Point(g_before.coords[-1])
 
-        merge_point = None
-        if c.get("geometry_after_wkt"):
-            g_after = wkt.loads(c["geometry_after_wkt"])
-            merge_point = Point(g_after.coords[0])
+            merge_point = None
+            if c.get("geometry_after_wkt"):
+                g_after = wkt.loads(c["geometry_after_wkt"])
+                merge_point = Point(g_after.coords[0])
 
-        features.extend(
-            _process_fairway_connections(
-                c,
-                split_node_id,
-                merge_node_id,
-                split_point,
-                merge_point,
+            features.extend(
+                _process_fairway_connections(
+                    c,
+                    split_node_id,
+                    merge_node_id,
+                    split_point,
+                    merge_point,
+                )
             )
-        )
 
         # Intersecting Fairway Sections
         for section in c.get("sections", []):
