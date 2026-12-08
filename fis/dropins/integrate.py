@@ -96,44 +96,6 @@ def _detect_complex_boundaries(
     return merged
 
 
-def _resolve_embedded_with_overrides(
-    enriched_locks: List[Dict[str, Any]],
-    enriched_bridges: List[Dict[str, Any]],
-) -> Dict[str, Dict[str, Any]]:
-    """Combine explicit ``[bridge_chamber_mappings]`` with spatial/semantic matching."""
-    mappings = utils.load_lock_bridge_mappings()
-    explicit = mappings.get("bridge_chamber_mappings", {})
-    chambers_gdf = build_chambers_gdf(enriched_locks)
-    chambers_by_id: Dict[str, Any] = {}
-    if not chambers_gdf.empty:
-        for _, row in chambers_gdf.iterrows():
-            chambers_by_id[utils.stringify_id(row.get("id"))] = row
-
-    valid_opening_ids = {
-        utils.stringify_id(op.get("id"))
-        for br in enriched_bridges
-        for op in br.get("openings", [])
-        if op.get("id") is not None
-    }
-
-    embedded: Dict[str, Dict[str, Any]] = {}
-    claimed_chambers = set()
-    for op_id, ch_id in explicit.items():
-        op_str = utils.stringify_id(op_id)
-        ch_str = utils.stringify_id(ch_id)
-        if op_str in valid_opening_ids and ch_str in chambers_by_id:
-            embedded[op_str] = {"ch_id": ch_str, "ch_row": chambers_by_id[ch_str]}
-            claimed_chambers.add(ch_str)
-
-    auto_embedded = identify_embedded_structures(enriched_locks, enriched_bridges)
-    for op_str, match in auto_embedded.items():
-        ch_str = utils.stringify_id(match.get("ch_id"))
-        if op_str not in embedded and ch_str not in claimed_chambers:
-            embedded[op_str] = match
-
-    return embedded
-
-
 def _features_to_gdf(
     features: List[Dict[str, Any]], feature_type: str, default_cols: List[str]
 ) -> gpd.GeoDataFrame:
@@ -164,9 +126,7 @@ def integrate_complexes(
     enriched_bridges = enrich_bridge_complexes_spatial(admin_bridges, data)
     merged_complexes = _detect_complex_boundaries(enriched_locks, base_graph)
 
-    embedded_bridges = _resolve_embedded_with_overrides(
-        enriched_locks, enriched_bridges
-    )
+    embedded_bridges = identify_embedded_structures(enriched_locks, enriched_bridges)
     features = build_graph_features(enriched_locks)
     features = inject_embedded_bridges(
         features, enriched_locks, enriched_bridges, embedded_bridges
