@@ -14,6 +14,7 @@ from fis.bridge.core import enrich_bridge_complexes_spatial
 from fis.dropins.embedded import identify_embedded_structures, inject_embedded_bridges
 from fis.graph.domain import (
     LockComplexDomain,
+    extract_bridge_complex_domain,
     extract_lock_complex_domain,
     load_lock_complex_overrides,
     merge_complexes_by_disk_id,
@@ -96,6 +97,108 @@ def _detect_complex_boundaries(
     return merged
 
 
+def _is_standalone_bridge(
+    bridge: Dict[str, Any], embedded_bridges: Dict[str, Dict]
+) -> bool:
+    """Return True if the bridge has at least one non-embedded opening (or no openings)."""
+    openings = bridge.get("openings", [])
+    if not openings:
+        bid = utils.stringify_id(bridge.get("id"))
+        return f"virtual_{bid}" not in embedded_bridges
+    return any(
+        utils.stringify_id(op.get("id")) not in embedded_bridges for op in openings
+    )
+
+
+def _detect_bridge_boundaries(
+    enriched_bridges: List[Dict[str, Any]],
+    embedded_bridges: Dict[str, Dict],
+    base_graph: Any,
+    overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> None:
+    """Resolve graph domains for standalone bridges in-place."""
+    if base_graph is None:
+        return
+    if overrides is None:
+        overrides = load_lock_complex_overrides()
+
+    standalone = [
+        b for b in enriched_bridges if _is_standalone_bridge(b, embedded_bridges)
+    ]
+    logger.info(
+        "Running boundary detection for %d standalone bridges...", len(standalone)
+    )
+    for bridge in standalone:
+        try:
+            domain = extract_bridge_complex_domain(
+                base_graph, bridge, overrides=overrides, max_hops=12
+            )
+        except ValueError as exc:
+            logger.warning(
+                "Boundary detection skipped for bridge %s: %s",
+                bridge.get("id"),
+                exc,
+            )
+            continue
+        bridge["domain"] = _serialize_domain(domain)
+    logger.info(
+        "Boundary detection resolved domains for %d/%d standalone bridges.",
+        sum(1 for b in standalone if "domain" in b),
+        len(standalone),
+    )
+
+
+def _is_standalone_bridge(
+    bridge: Dict[str, Any], embedded_bridges: Dict[str, Dict]
+) -> bool:
+    """Return True if the bridge has at least one non-embedded opening (or no openings)."""
+    openings = bridge.get("openings", [])
+    if not openings:
+        bid = utils.stringify_id(bridge.get("id"))
+        return f"virtual_{bid}" not in embedded_bridges
+    return any(
+        utils.stringify_id(op.get("id")) not in embedded_bridges for op in openings
+    )
+
+
+def _detect_bridge_boundaries(
+    enriched_bridges: List[Dict[str, Any]],
+    embedded_bridges: Dict[str, Dict],
+    base_graph: Any,
+    overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> None:
+    """Resolve graph domains for standalone bridges in-place."""
+    if base_graph is None:
+        return
+    if overrides is None:
+        overrides = load_lock_complex_overrides()
+
+    standalone = [
+        b for b in enriched_bridges if _is_standalone_bridge(b, embedded_bridges)
+    ]
+    logger.info(
+        "Running boundary detection for %d standalone bridges...", len(standalone)
+    )
+    for bridge in standalone:
+        try:
+            domain = extract_bridge_complex_domain(
+                base_graph, bridge, overrides=overrides, max_hops=12
+            )
+        except ValueError as exc:
+            logger.warning(
+                "Boundary detection skipped for bridge %s: %s",
+                bridge.get("id"),
+                exc,
+            )
+            continue
+        bridge["domain"] = _serialize_domain(domain)
+    logger.info(
+        "Boundary detection resolved domains for %d/%d standalone bridges.",
+        sum(1 for b in standalone if "domain" in b),
+        len(standalone),
+    )
+
+
 def _features_to_gdf(
     features: List[Dict[str, Any]], feature_type: str, default_cols: List[str]
 ) -> gpd.GeoDataFrame:
@@ -124,9 +227,14 @@ def integrate_complexes(
         admin_locks, data, network_graph=base_graph
     )
     enriched_bridges = enrich_bridge_complexes_spatial(admin_bridges, data)
-    merged_complexes = _detect_complex_boundaries(enriched_locks, base_graph)
-
+    overrides = load_lock_complex_overrides() if base_graph is not None else None
     embedded_bridges = identify_embedded_structures(enriched_locks, enriched_bridges)
+    merged_complexes = _detect_complex_boundaries(
+        enriched_locks, base_graph, overrides=overrides
+    )
+    _detect_bridge_boundaries(
+        enriched_bridges, embedded_bridges, base_graph, overrides=overrides
+    )
     features = build_graph_features(enriched_locks)
     features = inject_embedded_bridges(
         features, enriched_locks, enriched_bridges, embedded_bridges

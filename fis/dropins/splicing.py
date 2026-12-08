@@ -4,7 +4,7 @@ from typing import List, Dict, Set, Tuple, Optional, Any
 import pandas as pd
 import geopandas as gpd
 from shapely import wkt
-from shapely.geometry import Point, mapping
+from shapely.geometry import LineString, Point, mapping
 from tqdm import tqdm
 from pyproj import Geod
 
@@ -13,6 +13,269 @@ from fis import settings, utils
 
 logger = logging.getLogger(__name__)
 geod = Geod(ellps="WGS84")
+
+
+def _node_point_4326(graph: Any, node: Any) -> Optional[Point]:
+    """Return an EPSG:4326 Point for ``node`` in ``graph``, or None."""
+    if node not in graph:
+        return None
+    attrs = graph.nodes[node]
+    geom = attrs.get("geometry")
+    if geom is None and attrs.get("geometry_wkt"):
+        geom = wkt.loads(attrs["geometry_wkt"])
+    if geom is None:
+        return None
+    pt = geom if geom.geom_type == "Point" else geom.centroid
+    return pt
+
+
+def _canonical_edge(u: Any, v: Any) -> Tuple[Any, Any]:
+    """Return a canonical undirected edge key."""
+    edge = (u, v) if str(u) <= str(v) else (v, u)
+    return edge
+
+
+def _domains_overlap(d1: Dict[str, Any], d2: Dict[str, Any]) -> bool:
+    """Return True if two serialized domains share boundary pairs, internal edges, or interior nodes."""
+    pair1 = {d1.get("entry_node"), d1.get("exit_node")}
+    pair2 = {d2.get("entry_node"), d2.get("exit_node")}
+    if None not in pair1 and pair1 == pair2:
+        return True
+
+    edges1 = {_canonical_edge(e[0], e[1]) for e in d1.get("internal_edges", [])}
+    edges2 = {_canonical_edge(e[0], e[1]) for e in d2.get("internal_edges", [])}
+    if edges1 & edges2:
+        return True
+
+    interior1 = set(d1.get("internal_nodes", [])) - set(d1.get("boundary_nodes", []))
+    interior2 = set(d2.get("internal_nodes", [])) - set(d2.get("boundary_nodes", []))
+    nodes1 = set(d1.get("internal_nodes", []))
+    nodes2 = set(d2.get("internal_nodes", []))
+    if (interior1 & nodes2) or (interior2 & nodes1):
+        return True
+
+    return False
+
+
+def _group_overlapping_domains(
+    items: List[Tuple[str, Dict[str, Any]]],
+) -> List[List[Tuple[str, Dict[str, Any]]]]:
+    """Group domain-bearing complexes into connected components when their domains overlap."""
+    n = len(items)
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _domains_overlap(items[i][1]["domain"], items[j][1]["domain"]):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    groups_by_root: Dict[int, List[Tuple[str, Dict[str, Any]]]] = {}
+    for idx, item in enumerate(items):
+        groups_by_root.setdefault(find(idx), []).append(item)
+    groups = list(groups_by_root.values())
+    return groups
+
+
+def _resolve_group_boundaries(
+    base_graph: Any,
+    group: List[Tuple[str, Dict[str, Any]]],
+    internal_edges: Set[Tuple[Any, Any]],
+    boundary_nodes: Set[Any],
+) -> Tuple[Any, Any]:
+    """Determine outer ``(entry_node, exit_node)`` for a group using ``base_graph``."""
+    primary_dom = group[0][1]["domain"]
+    entry_node = primary_dom.get("entry_node")
+    exit_node = primary_dom.get("exit_node")
+
+    distinct_pairs = {
+        (obj["domain"].get("entry_node"), obj["domain"].get("exit_node"))
+        for _, obj in group
+    }
+    if len(distinct_pairs) <= 1:
+        result = (entry_node, exit_node)
+        return result
+
+    def _has_external_edge(node: Any) -> bool:
+        if node not in base_graph:
+            return False
+        for nb in base_graph.neighbors(node):
+            if _canonical_edge(node, nb) not in internal_edges:
+                return True
+        return False
+
+    external_boundary = [n for n in boundary_nodes if _has_external_edge(n)]
+    all_splits = [n for _, obj in group for n in obj["domain"].get("split_nodes", [])]
+    all_merges = [n for _, obj in group for n in obj["domain"].get("merge_nodes", [])]
+
+    if entry_node not in external_boundary and external_boundary:
+        split_cands = [n for n in all_splits if n in external_boundary]
+        if split_cands:
+            entry_node = split_cands[0]
+
+    if (exit_node not in external_boundary or exit_node == entry_node) and len(
+        external_boundary
+    ) > 1:
+        merge_cands = [
+            n for n in all_merges if n in external_boundary and n != entry_node
+        ]
+        if merge_cands:
+            exit_node = merge_cands[0]
+        else:
+            remaining = [n for n in external_boundary if n != entry_node]
+            if remaining:
+                exit_node = remaining[0]
+
+    result = (entry_node, exit_node)
+    return result
+
+
+def splice_graph_domains(
+    base_graph: Any,
+    lock_complexes: List[Dict[str, Any]],
+    bridge_complexes: List[Dict[str, Any]],
+    embedded_bridges: Dict[str, Dict],
+) -> Any:
+    """Splice lock and standalone bridge complexes at their Stage 4 domain boundaries.
+
+    Overlapping domains (locks and/or standalone bridges sharing boundary nodes or
+    internal edges) are merged into a single domain group. All ``internal_edges``
+    within each group are removed from ``base_graph``, orphaned interior nodes are
+    pruned, and each member complex receives ``spliced_domain`` with the resolved
+    ``entry_node``, ``exit_node``, ``entry_point``, and ``exit_point``.
+    """
+    graph = base_graph.copy()
+    embedded_ids = {utils.stringify_id(k) for k in embedded_bridges.keys()}
+
+    domain_items: List[Tuple[str, Dict[str, Any]]] = []
+    for lock in lock_complexes:
+        if lock.get("domain"):
+            domain_items.append(("lock", lock))
+        else:
+            logger.warning(
+                "Lock complex %s has no Stage 4 domain; skipping domain splicing.",
+                lock.get("id"),
+            )
+
+    for bridge in bridge_complexes:
+        openings = bridge.get("openings", [])
+        if openings:
+            is_standalone = any(
+                utils.stringify_id(op.get("id")) not in embedded_ids for op in openings
+            )
+        else:
+            bid = utils.stringify_id(bridge.get("id"))
+            is_standalone = f"virtual_{bid}" not in embedded_ids
+
+        if not is_standalone:
+            continue
+        if bridge.get("domain"):
+            domain_items.append(("bridge", bridge))
+        else:
+            logger.warning(
+                "Standalone bridge %s has no Stage 4 domain; skipping domain splicing.",
+                bridge.get("id"),
+            )
+
+    if not domain_items:
+        return graph
+
+    groups = _group_overlapping_domains(domain_items)
+    protected_nodes: Set[Any] = set()
+    candidate_orphans: Set[Any] = set()
+
+    for group in groups:
+        internal_edges: Set[Tuple[Any, Any]] = set()
+        internal_nodes: Set[Any] = set()
+        boundary_nodes: Set[Any] = set()
+        for _, obj in group:
+            dom = obj["domain"]
+            internal_edges.update(
+                _canonical_edge(e[0], e[1]) for e in dom.get("internal_edges", [])
+            )
+            internal_nodes.update(dom.get("internal_nodes", []))
+            boundary_nodes.update(dom.get("boundary_nodes", []))
+
+        entry_node, exit_node = _resolve_group_boundaries(
+            base_graph, group, internal_edges, boundary_nodes
+        )
+
+        for u, v in internal_edges:
+            if graph.has_edge(u, v):
+                graph.remove_edge(u, v)
+            if graph.is_directed() and graph.has_edge(v, u):
+                graph.remove_edge(v, u)
+
+        entry_pt = _node_point_4326(graph, entry_node)
+        exit_pt = _node_point_4326(graph, exit_node)
+        if entry_pt is None or exit_pt is None:
+            logger.warning(
+                "Domain group (%s) missing boundary node geometry in base_graph (entry=%s, exit=%s).",
+                ", ".join(utils.stringify_id(o.get("id")) for _, o in group),
+                entry_node,
+                exit_node,
+            )
+            continue
+
+        protected_nodes.add(entry_node)
+        protected_nodes.add(exit_node)
+        candidate_orphans.update(internal_nodes)
+
+        # Keep extra split/merge boundary nodes (e.g. multi-arm locks like Volkeraksluizen)
+        # connected to their side's primary boundary node when they still have external edges.
+        all_splits = {
+            n for _, obj in group for n in obj["domain"].get("split_nodes", [])
+        }
+        all_merges = {
+            n for _, obj in group for n in obj["domain"].get("merge_nodes", [])
+        }
+        for extra_node in boundary_nodes - {entry_node, exit_node}:
+            if extra_node not in graph or graph.degree(extra_node) == 0:
+                continue
+            target_anchor = exit_node if extra_node in all_merges else entry_node
+            if extra_node in all_splits and extra_node not in all_merges:
+                target_anchor = entry_node
+            extra_pt = _node_point_4326(graph, extra_node)
+            anchor_pt = _node_point_4326(graph, target_anchor)
+            if (
+                extra_pt is not None
+                and anchor_pt is not None
+                and not graph.has_edge(extra_node, target_anchor)
+            ):
+                line = LineString([extra_pt, anchor_pt])
+                graph.add_edge(
+                    extra_node,
+                    target_anchor,
+                    id=f"domain_connector_{extra_node}_{target_anchor}",
+                    feature_type="fairway_segment",
+                    segment_type="approach_or_exit",
+                    geometry=line,
+                    geometry_wkt=line.wkt,
+                    length_m=geod.geometry_length(line),
+                )
+            protected_nodes.add(extra_node)
+
+        spliced_info = {
+            "entry_node": entry_node,
+            "exit_node": exit_node,
+            "entry_point": entry_pt.wkt,
+            "exit_point": exit_pt.wkt,
+        }
+        for _, obj in group:
+            obj["spliced_domain"] = dict(spliced_info)
+
+    for node in candidate_orphans - protected_nodes:
+        if node in graph and graph.degree(node) == 0:
+            graph.remove_node(node)
+
+    return graph
 
 
 def splice_graph_with_dropins(

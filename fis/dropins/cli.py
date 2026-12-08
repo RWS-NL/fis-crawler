@@ -160,7 +160,6 @@ def schematize(
         except Exception:
             raise click.BadParameter("BBox must be 'minx,miny,maxx,maxy'")
 
-    from fis.dropins.io import load_dropins_with_spatial_matching
     from fis.dropins.euris_io import load_dropins_with_explicit_linking
 
     harbours = []
@@ -174,39 +173,42 @@ def schematize(
             openings,
         ) = load_dropins_with_explicit_linking(export_dir, bbox=bbox_tuple)
     else:
-        if integrated_json is not None:
-            from fis.dropins.io import df_to_wkt_records
-            from fis.lock.core import _read_geo_or_parquet
+        from fis.dropins.io import df_to_wkt_records
+        from fis.lock.core import _read_geo_or_parquet
 
-            with open(integrated_json, "r", encoding="utf-8") as f:
-                integrated = json.load(f)
-            lock_complexes = integrated.get("locks", [])
-            bridge_complexes = integrated.get("bridges", [])
-            schema = utils.load_schema()
-            sections = utils.normalize_attributes(
-                _read_geo_or_parquet(export_dir, "section"), "sections", schema
+        if integrated_json is None:
+            default_integ = pathlib.Path(
+                "output/lock-integration/integrated_complexes.json"
             )
-            openings = utils.normalize_attributes(
-                _read_geo_or_parquet(export_dir, "opening"), "openings", schema
-            )
-            terminals = df_to_wkt_records(_read_geo_or_parquet(export_dir, "terminal"))
-            berths = df_to_wkt_records(_read_geo_or_parquet(export_dir, "berth"))
-        else:
-            if disk_dir is None or not disk_dir.exists():
+            if not default_integ.exists():
                 raise click.BadParameter(
-                    f"Disk directory '{disk_dir}' does not exist. It is required for source='fis'.",
-                    param_hint="--disk-dir",
+                    f"Integrated complexes JSON not found at '{default_integ}'. Run 'fis dropins integrate' first or pass --integrated-json.",
+                    param_hint="--integrated-json",
                 )
-            (
-                lock_complexes,
-                bridge_complexes,
-                terminals,
-                berths,
-                sections,
-                openings,
-            ) = load_dropins_with_spatial_matching(
-                export_dir, disk_dir, bbox=bbox_tuple
-            )
+            integrated_json = default_integ
+
+        if base_graph is None:
+            default_graph = pathlib.Path("output/merged-graph/graph.pickle")
+            if not default_graph.exists():
+                raise click.BadParameter(
+                    f"Base graph not found at '{default_graph}'. Run 'fis graph merge' first or pass --base-graph.",
+                    param_hint="--base-graph",
+                )
+            base_graph = default_graph
+
+        with open(integrated_json, "r", encoding="utf-8") as f:
+            integrated = json.load(f)
+        lock_complexes = integrated.get("locks", [])
+        bridge_complexes = integrated.get("bridges", [])
+        schema = utils.load_schema()
+        sections = utils.normalize_attributes(
+            _read_geo_or_parquet(export_dir, "section"), "sections", schema
+        )
+        openings = utils.normalize_attributes(
+            _read_geo_or_parquet(export_dir, "opening"), "openings", schema
+        )
+        terminals = df_to_wkt_records(_read_geo_or_parquet(export_dir, "terminal"))
+        berths = df_to_wkt_records(_read_geo_or_parquet(export_dir, "berth"))
         if include_harbours:
             from fis.dropins.harbours import load_harbour_dropins
 

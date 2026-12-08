@@ -103,11 +103,11 @@ integrate-complexes: schematize-lock schematize-bridge crawl-disk merge-graphs l
 
 schematize-dropins: schematize-dropins-fis-detailed schematize-dropins-fis-simplified schematize-dropins-euris
 
-schematize-dropins-fis-detailed: crawl-fis crawl-disk logs-dir
-	uv run python -m fis.cli dropins schematize --source fis --mode detailed --output-dir output/dropins-fis-detailed 2>&1 | tee output/logs/schematize-dropins-fis-detailed.log
+schematize-dropins-fis-detailed: integrate-complexes logs-dir
+	uv run python -m fis.cli dropins schematize --source fis --mode detailed --integrated-json output/lock-integration/integrated_complexes.json --base-graph output/merged-graph/graph.pickle --output-dir output/dropins-fis-detailed 2>&1 | tee output/logs/schematize-dropins-fis-detailed.log
 
-schematize-dropins-fis-simplified: crawl-fis crawl-disk logs-dir
-	uv run python -m fis.cli dropins schematize --source fis --mode simplified --output-dir output/dropins-fis-simplified 2>&1 | tee output/logs/schematize-dropins-fis-simplified.log
+schematize-dropins-fis-simplified: integrate-complexes logs-dir
+	uv run python -m fis.cli dropins schematize --source fis --mode simplified --integrated-json output/lock-integration/integrated_complexes.json --base-graph output/merged-graph/graph.pickle --output-dir output/dropins-fis-simplified 2>&1 | tee output/logs/schematize-dropins-fis-simplified.log
 
 schematize-dropins-euris: crawl-euris logs-dir
 	uv run python -m fis.cli dropins schematize --source euris --mode detailed --export-dir output/euris-export --output-dir output/dropins-euris-detailed 2>&1 | tee output/logs/schematize-dropins-euris.log

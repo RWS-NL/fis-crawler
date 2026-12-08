@@ -19,26 +19,34 @@ def generate_simplified_passages(
     Used in 'simplified' mode or for standalone structures.
     """
     features = []
+    passages_by_pair: Dict[tuple, Dict] = {}
     for comp in complexes:
         cid = utils.stringify_id(comp["id"])
-        bwkt = comp.get("geometry_before_wkt")
-        awkt = comp.get("geometry_after_wkt")
+        spliced = comp.get("spliced_domain")
+        if spliced:
+            pt_split = wkt.loads(spliced["entry_point"])
+            pt_merge = wkt.loads(spliced["exit_point"])
+            split_id = spliced["entry_node"]
+            merge_id = spliced["exit_node"]
+        else:
+            bwkt = comp.get("geometry_before_wkt")
+            awkt = comp.get("geometry_after_wkt")
 
-        if not bwkt or not awkt:
-            logger.debug(
-                f"Skipping simplified passage for {structure_type} {cid}: missing split/merge wkt"
-            )
-            continue
+            if not bwkt or not awkt:
+                logger.debug(
+                    f"Skipping simplified passage for {structure_type} {cid}: missing split/merge wkt"
+                )
+                continue
 
-        geom_before = wkt.loads(bwkt)
-        geom_after = wkt.loads(awkt)
+            geom_before = wkt.loads(bwkt)
+            geom_after = wkt.loads(awkt)
 
-        pt_split = Point(geom_before.coords[-1])
-        pt_merge = Point(geom_after.coords[0])
+            pt_split = Point(geom_before.coords[-1])
+            pt_merge = Point(geom_after.coords[0])
+            split_id = f"{structure_type}_{cid}_split"
+            merge_id = f"{structure_type}_{cid}_merge"
+
         line_passage = LineString([pt_split, pt_merge])
-
-        split_id = f"{structure_type}_{cid}_split"
-        merge_id = f"{structure_type}_{cid}_merge"
 
         # Common properties for nodes and edges
         base_props = {
@@ -47,33 +55,34 @@ def generate_simplified_passages(
             "name": comp.get("name", comp.get("name")),
         }
 
-        # 1. Create split node
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": mapping(pt_split),
-                "properties": base_props
-                | {
-                    "id": split_id,
-                    "feature_type": "node",
-                    "node_type": f"{structure_type}_split",
-                },
-            }
-        )
+        if not spliced:
+            # 1. Create split node
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": mapping(pt_split),
+                    "properties": base_props
+                    | {
+                        "id": split_id,
+                        "feature_type": "node",
+                        "node_type": f"{structure_type}_split",
+                    },
+                }
+            )
 
-        # 2. Create merge node
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": mapping(pt_merge),
-                "properties": base_props
-                | {
-                    "id": merge_id,
-                    "feature_type": "node",
-                    "node_type": f"{structure_type}_merge",
-                },
-            }
-        )
+            # 2. Create merge node
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": mapping(pt_merge),
+                    "properties": base_props
+                    | {
+                        "id": merge_id,
+                        "feature_type": "node",
+                        "node_type": f"{structure_type}_merge",
+                    },
+                }
+            )
 
         # Aggregate constraints
         agg_constraints = {}
@@ -134,12 +143,35 @@ def generate_simplified_passages(
         }
         edge_props.update(agg_constraints)
 
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": mapping(line_passage),
-                "properties": edge_props,
-            }
-        )
+        edge_feat = {
+            "type": "Feature",
+            "geometry": mapping(line_passage),
+            "properties": edge_props,
+        }
+        if spliced:
+            pair_key = tuple(sorted((str(split_id), str(merge_id))))
+            existing = passages_by_pair.get(pair_key)
+            if existing is None:
+                passages_by_pair[pair_key] = edge_feat
+                features.append(edge_feat)
+            else:
+                ex_props = existing["properties"]
+                ex_ids = [
+                    x for x in ex_props.get("constituent_ids", "").split(",") if x
+                ]
+                ex_ids.extend(constituent_ids)
+                ex_props["constituent_ids"] = ",".join(dict.fromkeys(ex_ids))
+                for attr in ("dim_gate_width", "dim_usable_length", "dim_height"):
+                    val_new = agg_constraints.get(attr)
+                    val_old = ex_props.get(attr)
+                    if val_new is not None:
+                        if val_old is None:
+                            ex_props[attr] = val_new
+                        elif structure_type == "lock":
+                            ex_props[attr] = max(val_old, val_new)
+                        else:
+                            ex_props[attr] = min(val_old, val_new)
+        else:
+            features.append(edge_feat)
 
     return features

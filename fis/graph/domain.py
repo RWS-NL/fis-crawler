@@ -13,7 +13,7 @@ import networkx as nx
 import numpy as np
 import pyproj
 import shapely
-from shapely import wkt
+from shapely import STRtree, wkt
 from shapely.geometry import LineString, Point
 
 from fis import settings, utils
@@ -101,6 +101,12 @@ def _extract_seed_points(lock_complex: Dict[str, Any]) -> List[Point]:
                 points.append(pt)
 
     if not points:
+        for opening in lock_complex.get("openings", []):
+            pt = _to_point(opening.get("geometry"))
+            if pt is not None:
+                points.append(pt)
+
+    if not points:
         for raw in lock_complex.get("seed_points", []):
             pt = _to_point(raw)
             if pt is not None:
@@ -142,29 +148,59 @@ def _edge_length_m(graph: nx.Graph, u: Any, v: Any) -> float:
     return length
 
 
+_EDGE_INDEX_CACHE: Dict[
+    Tuple[int, int, int], Tuple[List[Tuple[Any, Any]], List[LineString], STRtree]
+] = {}
+
+
+def _get_edge_spatial_index(
+    graph: nx.Graph,
+) -> Tuple[List[Tuple[Any, Any]], List[LineString], STRtree]:
+    """Build or return a cached RD New STRtree index for ``graph`` edges."""
+    root = getattr(graph, "_graph", graph)
+    cache_key = (id(root), root.number_of_nodes(), root.number_of_edges())
+    cached = _EDGE_INDEX_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    edge_keys: List[Tuple[Any, Any]] = []
+    edge_geoms: List[LineString] = []
+    for u, v in graph.edges():
+        line_rd = _edge_line_rd(graph, u, v)
+        if line_rd is not None:
+            edge_keys.append(tuple(sorted((u, v), key=str)))
+            edge_geoms.append(line_rd)
+
+    tree = STRtree(edge_geoms)
+    entry = (edge_keys, edge_geoms, tree)
+    if len(_EDGE_INDEX_CACHE) > 8:
+        _EDGE_INDEX_CACHE.clear()
+    _EDGE_INDEX_CACHE[cache_key] = entry
+    return entry
+
+
 def _snap_points_to_seed_edges(
     graph: nx.Graph,
     points: Iterable[Point],
     max_snap_dist_m: float = 500.0,
 ) -> List[Tuple[Any, Any]]:
     """Snap EPSG:4326 chamber/lock points to their nearest edge in ``graph``."""
-    edge_lines: List[Tuple[Tuple[Any, Any], LineString]] = []
-    for u, v in graph.edges():
-        line_rd = _edge_line_rd(graph, u, v)
-        if line_rd is not None:
-            edge_lines.append((tuple(sorted((u, v), key=str)), line_rd))
+    edge_keys, edge_geoms, tree = _get_edge_spatial_index(graph)
+    if not edge_keys:
+        return []
 
     seeds: List[Tuple[Any, Any]] = []
     seen: Set[Tuple[Any, Any]] = set()
     for pt in points:
         pt_rd = _project_geom_to_rd(pt)
+        candidate_idxs = tree.query(pt_rd.buffer(max_snap_dist_m))
         best_edge: Optional[Tuple[Any, Any]] = None
         best_dist = float("inf")
-        for edge_key, line_rd in edge_lines:
-            dist = float(pt_rd.distance(line_rd))
+        for idx in candidate_idxs:
+            dist = float(pt_rd.distance(edge_geoms[idx]))
             if dist < best_dist:
                 best_dist = dist
-                best_edge = edge_key
+                best_edge = edge_keys[idx]
         if (
             best_edge is not None
             and best_dist <= max_snap_dist_m
@@ -184,6 +220,8 @@ def _max_lock_half_span_m(lock_complex: Dict[str, Any]) -> float:
             if val is not None:
                 max_len = max(max_len, float(val))
     if max_len <= 0.0:
+        if not lock_complex.get("locks") and lock_complex.get("openings") is not None:
+            return float(settings.BRIDGE_SPLICING_BUFFER_M)
         return 0.0
     span = (max_len / 2.0) + settings.DETAILED_LOCK_SPLICING_BUFFER_M
     return span
@@ -761,5 +799,23 @@ def extract_lock_complex_domain(
         split_nodes=split_nodes,
         merge_nodes=merge_nodes,
         boundary_nodes=split_nodes | merge_nodes,
+    )
+    return domain
+
+
+def extract_bridge_complex_domain(
+    graph: nx.Graph,
+    bridge_complex: Dict[str, Any],
+    overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+    max_hops: int = 6,
+    max_snap_dist_m: float = 500.0,
+) -> LockComplexDomain:
+    """Discover the boundary nodes and enclosed subgraph for a standalone bridge complex."""
+    domain = extract_lock_complex_domain(
+        graph,
+        bridge_complex,
+        overrides=overrides,
+        max_hops=max_hops,
+        max_snap_dist_m=max_snap_dist_m,
     )
     return domain

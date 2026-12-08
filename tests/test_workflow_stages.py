@@ -305,6 +305,8 @@ def test_cli_collection_and_integration_pipeline_on_test_subset(tmp_path):
             str(export_dir),
             "--integrated-json",
             str(integ_dir / "integrated_complexes.json"),
+            "--base-graph",
+            str(graph_path),
             "--output-dir",
             str(dropins_dir),
             "--no-harbours",
@@ -312,3 +314,4 @@ def test_cli_collection_and_integration_pipeline_on_test_subset(tmp_path):
     )
     assert res4.exit_code == 0, res4.output
     assert (dropins_dir / "nodes.geoparquet").exists()
+    assert (dropins_dir / "edges.geoparquet").exists()
