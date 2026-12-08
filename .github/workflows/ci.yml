@@ -59,7 +59,12 @@ jobs:
         run: uv sync --all-groups
 
       - name: Run Integrated Dropins Schematization (subset)
-        run: uv run python -m fis.cli dropins schematize --export-dir tests/data/fis-export --disk-dir tests/data/disk-export --output-dir output/dropins-schematization
+        run: |
+          uv run python -m fis.cli graph fis --export-dir tests/data/fis-export --output-dir output/fis-graph
+          uv run python -m fis.cli lock schematize --export-dir tests/data/fis-export --output-dir output/lock-schematization
+          uv run python -m fis.cli bridge schematize --export-dir tests/data/fis-export --output-dir output/bridge-schematization
+          uv run python -m fis.cli dropins integrate --lock-json output/lock-schematization/lock_complexes.json --bridge-json output/bridge-schematization/bridge_complexes.json --export-dir tests/data/fis-export --disk-dir tests/data/disk-export --base-graph output/fis-graph/graph.pickle --output-dir output/lock-integration
+          uv run python -m fis.cli dropins schematize --export-dir tests/data/fis-export --integrated-json output/lock-integration/integrated_complexes.json --base-graph output/fis-graph/graph.pickle --output-dir output/dropins-schematization
 
   complexity:
     runs-on: ubuntu-latest

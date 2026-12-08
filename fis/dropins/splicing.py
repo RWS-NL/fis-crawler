@@ -35,28 +35,6 @@ def _canonical_edge(u: Any, v: Any) -> Tuple[Any, Any]:
     return edge
 
 
-def _domains_overlap(d1: Dict[str, Any], d2: Dict[str, Any]) -> bool:
-    """Return True if two serialized domains share boundary pairs, internal edges, or interior nodes."""
-    pair1 = {d1.get("entry_node"), d1.get("exit_node")}
-    pair2 = {d2.get("entry_node"), d2.get("exit_node")}
-    if None not in pair1 and pair1 == pair2:
-        return True
-
-    edges1 = {_canonical_edge(e[0], e[1]) for e in d1.get("internal_edges", [])}
-    edges2 = {_canonical_edge(e[0], e[1]) for e in d2.get("internal_edges", [])}
-    if edges1 & edges2:
-        return True
-
-    interior1 = set(d1.get("internal_nodes", [])) - set(d1.get("boundary_nodes", []))
-    interior2 = set(d2.get("internal_nodes", [])) - set(d2.get("boundary_nodes", []))
-    nodes1 = set(d1.get("internal_nodes", []))
-    nodes2 = set(d2.get("internal_nodes", []))
-    if (interior1 & nodes2) or (interior2 & nodes1):
-        return True
-
-    return False
-
-
 def _group_overlapping_domains(
     items: List[Tuple[str, Dict[str, Any]]],
 ) -> List[List[Tuple[str, Dict[str, Any]]]]:
@@ -70,12 +48,44 @@ def _group_overlapping_domains(
             x = parent[x]
         return x
 
-    for i in range(n):
-        for j in range(i + 1, n):
-            if _domains_overlap(items[i][1]["domain"], items[j][1]["domain"]):
-                ri, rj = find(i), find(j)
-                if ri != rj:
-                    parent[rj] = ri
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    pair_owner: Dict[Tuple[Any, Any], int] = {}
+    edge_owner: Dict[Tuple[Any, Any], int] = {}
+    node_owners: Dict[Any, List[int]] = {}
+    interiors_per_item: List[Set[Any]] = []
+
+    for idx, (_, obj) in enumerate(items):
+        dom = obj["domain"]
+        en, ex = dom.get("entry_node"), dom.get("exit_node")
+        if en is not None and ex is not None:
+            pair_key = _canonical_edge(en, ex)
+            if pair_key in pair_owner:
+                union(pair_owner[pair_key], idx)
+            else:
+                pair_owner[pair_key] = idx
+
+        for e in dom.get("internal_edges", []):
+            ekey = _canonical_edge(e[0], e[1])
+            if ekey in edge_owner:
+                union(edge_owner[ekey], idx)
+            else:
+                edge_owner[ekey] = idx
+
+        internal_nodes = set(dom.get("internal_nodes", []))
+        boundary_nodes = set(dom.get("boundary_nodes", []))
+        interiors_per_item.append(internal_nodes - boundary_nodes)
+        for node in internal_nodes:
+            node_owners.setdefault(node, []).append(idx)
+
+    for idx, interior_nodes in enumerate(interiors_per_item):
+        for node in interior_nodes:
+            for other_idx in node_owners.get(node, ()):
+                if other_idx != idx:
+                    union(idx, other_idx)
 
     groups_by_root: Dict[int, List[Tuple[str, Dict[str, Any]]]] = {}
     for idx, item in enumerate(items):
@@ -207,12 +217,6 @@ def splice_graph_domains(
             base_graph, group, internal_edges, boundary_nodes
         )
 
-        for u, v in internal_edges:
-            if graph.has_edge(u, v):
-                graph.remove_edge(u, v)
-            if graph.is_directed() and graph.has_edge(v, u):
-                graph.remove_edge(v, u)
-
         entry_pt = _node_point_4326(graph, entry_node)
         exit_pt = _node_point_4326(graph, exit_node)
         if entry_pt is None or exit_pt is None:
@@ -224,12 +228,18 @@ def splice_graph_domains(
             )
             continue
 
+        for u, v in internal_edges:
+            if graph.has_edge(u, v):
+                graph.remove_edge(u, v)
+            if graph.is_directed() and graph.has_edge(v, u):
+                graph.remove_edge(v, u)
+
         protected_nodes.add(entry_node)
         protected_nodes.add(exit_node)
         candidate_orphans.update(internal_nodes)
 
         # Keep extra split/merge boundary nodes (e.g. multi-arm locks like Volkeraksluizen)
-        # connected to their side's primary boundary node when they still have external edges.
+        # connected to their side's primary boundary node when they have external edges in base_graph.
         all_splits = {
             n for _, obj in group for n in obj["domain"].get("split_nodes", [])
         }
@@ -237,7 +247,13 @@ def splice_graph_domains(
             n for _, obj in group for n in obj["domain"].get("merge_nodes", [])
         }
         for extra_node in boundary_nodes - {entry_node, exit_node}:
-            if extra_node not in graph or graph.degree(extra_node) == 0:
+            if extra_node not in base_graph:
+                continue
+            has_ext = any(
+                _canonical_edge(extra_node, nb) not in internal_edges
+                for nb in base_graph.neighbors(extra_node)
+            )
+            if not has_ext:
                 continue
             target_anchor = exit_node if extra_node in all_merges else entry_node
             if extra_node in all_splits and extra_node not in all_merges:

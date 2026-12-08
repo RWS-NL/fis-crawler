@@ -45,18 +45,22 @@ def build_integrated_dropins_graph(
     active_harbours = harbours if (include_harbours and harbours) else []
     embedded_bridges = identify_embedded_structures(lock_complexes, bridge_complexes)
     embedded_ids = {utils.stringify_id(k) for k in embedded_bridges.keys()}
-    standalone_bridges = [
-        b
-        for b in bridge_complexes
-        if (
-            any(
-                utils.stringify_id(op.get("id")) not in embedded_ids
-                for op in b.get("openings", [])
-            )
-            if b.get("openings")
-            else f"virtual_{utils.stringify_id(b.get('id'))}" not in embedded_ids
-        )
-    ]
+    standalone_bridges = []
+    for b in bridge_complexes:
+        openings = b.get("openings", [])
+        if openings:
+            non_embedded = [
+                op
+                for op in openings
+                if utils.stringify_id(op.get("id")) not in embedded_ids
+            ]
+            if not non_embedded:
+                continue
+            if len(non_embedded) < len(openings):
+                b = {**b, "openings": non_embedded}
+            standalone_bridges.append(b)
+        elif f"virtual_{utils.stringify_id(b.get('id'))}" not in embedded_ids:
+            standalone_bridges.append(b)
 
     if base_graph is not None:
         domain_graph = splice_graph_domains(

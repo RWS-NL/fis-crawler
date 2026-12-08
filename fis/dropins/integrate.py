@@ -104,61 +104,12 @@ def _is_standalone_bridge(
     openings = bridge.get("openings", [])
     if not openings:
         bid = utils.stringify_id(bridge.get("id"))
-        return f"virtual_{bid}" not in embedded_bridges
-    return any(
+        is_standalone = f"virtual_{bid}" not in embedded_bridges
+        return is_standalone
+    is_standalone = any(
         utils.stringify_id(op.get("id")) not in embedded_bridges for op in openings
     )
-
-
-def _detect_bridge_boundaries(
-    enriched_bridges: List[Dict[str, Any]],
-    embedded_bridges: Dict[str, Dict],
-    base_graph: Any,
-    overrides: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> None:
-    """Resolve graph domains for standalone bridges in-place."""
-    if base_graph is None:
-        return
-    if overrides is None:
-        overrides = load_lock_complex_overrides()
-
-    standalone = [
-        b for b in enriched_bridges if _is_standalone_bridge(b, embedded_bridges)
-    ]
-    logger.info(
-        "Running boundary detection for %d standalone bridges...", len(standalone)
-    )
-    for bridge in standalone:
-        try:
-            domain = extract_bridge_complex_domain(
-                base_graph, bridge, overrides=overrides, max_hops=12
-            )
-        except ValueError as exc:
-            logger.warning(
-                "Boundary detection skipped for bridge %s: %s",
-                bridge.get("id"),
-                exc,
-            )
-            continue
-        bridge["domain"] = _serialize_domain(domain)
-    logger.info(
-        "Boundary detection resolved domains for %d/%d standalone bridges.",
-        sum(1 for b in standalone if "domain" in b),
-        len(standalone),
-    )
-
-
-def _is_standalone_bridge(
-    bridge: Dict[str, Any], embedded_bridges: Dict[str, Dict]
-) -> bool:
-    """Return True if the bridge has at least one non-embedded opening (or no openings)."""
-    openings = bridge.get("openings", [])
-    if not openings:
-        bid = utils.stringify_id(bridge.get("id"))
-        return f"virtual_{bid}" not in embedded_bridges
-    return any(
-        utils.stringify_id(op.get("id")) not in embedded_bridges for op in openings
-    )
+    return is_standalone
 
 
 def _detect_bridge_boundaries(

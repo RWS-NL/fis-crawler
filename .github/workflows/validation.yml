@@ -313,8 +313,8 @@ jobs:
           path: output/bridge-schematization/
           retention-days: 30
 
-  schematize-dropins-simplified:
-    needs: [crawl-fis, crawl-disk]
+  integrate-complexes:
+    needs: [crawl-fis, crawl-disk, merge-graphs, schematize-lock, schematize-bridge]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -341,8 +341,65 @@ jobs:
         with:
           name: disk-export
           path: output/disk-export/
+      - name: Download Merged Graph
+        uses: actions/download-artifact@v4
+        with:
+          name: merged-graph
+          path: output/merged-graph/
+      - name: Download Lock Schematization
+        uses: actions/download-artifact@v4
+        with:
+          name: lock-schematization
+          path: output/lock-schematization/
+      - name: Download Bridge Schematization
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-schematization
+          path: output/bridge-schematization/
+      - name: Run Lock & Bridge Complex Integration
+        run: uv run python -m fis.cli dropins integrate --base-graph output/merged-graph/graph.pickle
+      - name: Upload Lock Integration Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lock-integration
+          path: output/lock-integration/
+          retention-days: 30
+
+  schematize-dropins-simplified:
+    needs: [crawl-fis, merge-graphs, integrate-complexes]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: "0.13.5"
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: uv sync --all-groups
+      - name: Download FIS Export
+        uses: actions/download-artifact@v4
+        with:
+          name: fis-export
+          path: output/fis-export/
+      - name: Download Merged Graph
+        uses: actions/download-artifact@v4
+        with:
+          name: merged-graph
+          path: output/merged-graph/
+      - name: Download Lock Integration
+        uses: actions/download-artifact@v4
+        with:
+          name: lock-integration
+          path: output/lock-integration/
       - name: Run Integrated Dropins Schematization (Simplified)
-        run: uv run python -m fis.cli dropins schematize --mode simplified --output-dir output/dropins-schematization-simplified
+        run: uv run python -m fis.cli dropins schematize --mode simplified --integrated-json output/lock-integration/integrated_complexes.json --base-graph output/merged-graph/graph.pickle --output-dir output/dropins-schematization-simplified
       - name: Upload Dropins Simplified Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -351,7 +408,7 @@ jobs:
           retention-days: 30
 
   schematize-dropins-detailed:
-    needs: [crawl-fis, crawl-disk]
+    needs: [crawl-fis, merge-graphs, integrate-complexes]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -373,13 +430,18 @@ jobs:
         with:
           name: fis-export
           path: output/fis-export/
-      - name: Download DISK Export
+      - name: Download Merged Graph
         uses: actions/download-artifact@v4
         with:
-          name: disk-export
-          path: output/disk-export/
+          name: merged-graph
+          path: output/merged-graph/
+      - name: Download Lock Integration
+        uses: actions/download-artifact@v4
+        with:
+          name: lock-integration
+          path: output/lock-integration/
       - name: Run Integrated Dropins Schematization (Detailed)
-        run: uv run python -m fis.cli dropins schematize --mode detailed --output-dir output/dropins-schematization-detailed
+        run: uv run python -m fis.cli dropins schematize --mode detailed --integrated-json output/lock-integration/integrated_complexes.json --base-graph output/merged-graph/graph.pickle --output-dir output/dropins-schematization-detailed
       - name: Upload Dropins Detailed Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -388,7 +450,7 @@ jobs:
           retention-days: 30
 
   schematize-dropins-berths:
-    needs: [crawl-fis, crawl-disk]
+    needs: [crawl-fis, merge-graphs, integrate-complexes]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -410,15 +472,22 @@ jobs:
         with:
           name: fis-export
           path: output/fis-export/
-      - name: Download DISK Export
+      - name: Download Merged Graph
         uses: actions/download-artifact@v4
         with:
-          name: disk-export
-          path: output/disk-export/
+          name: merged-graph
+          path: output/merged-graph/
+      - name: Download Lock Integration
+        uses: actions/download-artifact@v4
+        with:
+          name: lock-integration
+          path: output/lock-integration/
       - name: Run Integrated Dropins Schematization with Berths
         run: >
           uv run python -m fis.cli dropins schematize
           --include-berths
+          --integrated-json output/lock-integration/integrated_complexes.json
+          --base-graph output/merged-graph/graph.pickle
           --output-dir output/integrated-schematization-with-berths
       - name: Upload Dropins Berths Artifacts
         uses: actions/upload-artifact@v4
