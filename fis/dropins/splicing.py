@@ -238,15 +238,21 @@ def splice_graph_domains(
         protected_nodes.add(exit_node)
         candidate_orphans.update(internal_nodes)
 
-        # Keep extra split/merge boundary nodes (e.g. multi-arm locks like Volkeraksluizen)
-        # connected to their side's primary boundary node when they have external edges in base_graph.
+        # Keep extra boundary and internal nodes (e.g. multi-arm locks like Volkeraksluizen,
+        # side-branch junctions, or harbour connection nodes) connected to the closer primary
+        # boundary node whenever they have external edges in base_graph.
         all_splits = {
             n for _, obj in group for n in obj["domain"].get("split_nodes", [])
         }
         all_merges = {
             n for _, obj in group for n in obj["domain"].get("merge_nodes", [])
         }
-        for extra_node in boundary_nodes - {entry_node, exit_node}:
+        edge_endpoints = {n for u, v in internal_edges for n in (u, v)}
+        candidate_extra_nodes = (boundary_nodes | internal_nodes | edge_endpoints) - {
+            entry_node,
+            exit_node,
+        }
+        for extra_node in sorted(candidate_extra_nodes, key=str):
             if extra_node not in base_graph:
                 continue
             has_ext = any(
@@ -255,16 +261,19 @@ def splice_graph_domains(
             )
             if not has_ext:
                 continue
-            target_anchor = exit_node if extra_node in all_merges else entry_node
-            if extra_node in all_splits and extra_node not in all_merges:
-                target_anchor = entry_node
             extra_pt = _node_point_4326(graph, extra_node)
-            anchor_pt = _node_point_4326(graph, target_anchor)
-            if (
-                extra_pt is not None
-                and anchor_pt is not None
-                and not graph.has_edge(extra_node, target_anchor)
-            ):
+            if extra_pt is None:
+                continue
+            if extra_node in all_merges and extra_node not in all_splits:
+                target_anchor = exit_node
+            elif extra_node in all_splits and extra_node not in all_merges:
+                target_anchor = entry_node
+            else:
+                dist_entry = extra_pt.distance(entry_pt)
+                dist_exit = extra_pt.distance(exit_pt)
+                target_anchor = entry_node if dist_entry <= dist_exit else exit_node
+            anchor_pt = entry_pt if target_anchor == entry_node else exit_pt
+            if not graph.has_edge(extra_node, target_anchor):
                 line = LineString([extra_pt, anchor_pt])
                 graph.add_edge(
                     extra_node,

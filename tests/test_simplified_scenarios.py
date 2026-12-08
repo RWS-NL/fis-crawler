@@ -9,8 +9,9 @@ import pytest
 from fis.dropins.core import build_integrated_dropins_graph
 from fis.dropins.io import load_dropins_with_spatial_matching
 
-_STAGE5_SIMPLIFIED_PICKLE = pathlib.Path(
-    "output/dropins-fis-simplified-stage5/graph.pickle"
+_FULL_SIMPLIFIED_CANDIDATES = (
+    pathlib.Path("output/dropins-schematization-simplified/graph.pickle"),
+    pathlib.Path("output/dropins-fis-simplified-stage5/graph.pickle"),
 )
 
 SIMPLIFIED_14_CASES = [
@@ -29,6 +30,13 @@ SIMPLIFIED_14_CASES = [
     ("kreekraksluizen", "FIS_8861380", "FIS_8867425"),
     ("sluis_linne", "FIS_8864929", "FIS_8861324"),
 ]
+
+
+def _find_full_simplified_pickle() -> pathlib.Path | None:
+    for path in _FULL_SIMPLIFIED_CANDIDATES:
+        if path.exists():
+            return path
+    return None
 
 
 @pytest.fixture
@@ -72,16 +80,24 @@ def simplified_graph(tmp_path):
 
 
 @pytest.fixture(scope="module")
-def stage5_simplified_graph():
+def stage5_simplified_graph() -> nx.Graph:
     """Load the full Stage 5 simplified undirected graph if generated."""
-    if not _STAGE5_SIMPLIFIED_PICKLE.exists():
+    pickle_path = _find_full_simplified_pickle()
+    if pickle_path is None:
         pytest.skip(
-            "Requires full Stage 5 simplified graph in output/dropins-fis-simplified-stage5/graph.pickle"
+            "Requires full Stage 5 simplified graph in output/dropins-schematization-simplified/graph.pickle"
         )
-    with open(_STAGE5_SIMPLIFIED_PICKLE, "rb") as f:
+    with open(pickle_path, "rb") as f:
         G = pickle.load(f)
     assert not G.is_directed(), "Expected undirected graph in Stage 5 simplified mode"
     return G
+
+
+@pytest.fixture(scope="module")
+def stage5_simplified_largest_component(stage5_simplified_graph: nx.Graph) -> set:
+    """Return the largest connected component of the Stage 5 simplified graph."""
+    largest = max(nx.connected_components(stage5_simplified_graph), key=len)
+    return largest
 
 
 def test_simplified_bridge_attributes(simplified_graph):
@@ -138,19 +154,42 @@ def test_simplified_connectivity(simplified_graph):
     assert len(path) == 2
 
 
+def test_stage5_simplified_no_micro_nodes(stage5_simplified_graph: nx.Graph):
+    """Verify the full Stage 5 simplified graph contains no chamber or opening micro-nodes."""
+    for node in stage5_simplified_graph.nodes:
+        if not isinstance(node, str):
+            continue
+        assert not node.startswith("chamber_"), (
+            f"Micro-node {node} should not exist in Stage 5 simplified mode"
+        )
+        assert not node.startswith("opening_"), (
+            f"Micro-node {node} should not exist in Stage 5 simplified mode"
+        )
+
+
 @pytest.mark.parametrize(
     "name,entry_node,exit_node",
     SIMPLIFIED_14_CASES,
     ids=[c[0] for c in SIMPLIFIED_14_CASES],
 )
 def test_14_complexes_simplified_undirected_routes(
-    stage5_simplified_graph, name, entry_node, exit_node
+    stage5_simplified_graph: nx.Graph,
+    stage5_simplified_largest_component: set,
+    name: str,
+    entry_node: str,
+    exit_node: str,
 ):
-    """Verify all 14 reference complexes collapse to direct undirected edges in simplified mode."""
+    """Verify all 14 reference complexes collapse to direct undirected edges in the main network."""
     G = stage5_simplified_graph
 
     assert entry_node in G, f"{name}: entry_node {entry_node} missing"
     assert exit_node in G, f"{name}: exit_node {exit_node} missing"
+    assert entry_node in stage5_simplified_largest_component, (
+        f"{name}: entry_node {entry_node} is outside the largest connected component"
+    )
+    assert exit_node in stage5_simplified_largest_component, (
+        f"{name}: exit_node {exit_node} is outside the largest connected component"
+    )
     assert nx.has_path(G, entry_node, exit_node), (
         f"{name}: no undirected path between {entry_node} and {exit_node}"
     )

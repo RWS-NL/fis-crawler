@@ -6,29 +6,42 @@ import networkx as nx
 import pandas as pd
 import pytest
 
-_STAGE5_DETAILED_PICKLE = pathlib.Path(
-    "output/dropins-fis-detailed-stage5/graph.pickle"
+_FULL_DETAILED_CANDIDATES = (
+    pathlib.Path("output/dropins-schematization-detailed/graph.pickle"),
+    pathlib.Path("output/dropins-fis-detailed-stage5/graph.pickle"),
 )
 _SUBSET_PICKLE = pathlib.Path("output/dropins-schematization/graph.pickle")
 _SUBSET_EDGES = pathlib.Path("output/dropins-schematization/edges.geoparquet")
 
-pytestmark = pytest.mark.skipif(
-    not (
-        _STAGE5_DETAILED_PICKLE.exists()
+
+def _find_full_detailed_pickle() -> pathlib.Path | None:
+    for path in _FULL_DETAILED_CANDIDATES:
+        if path.exists():
+            return path
+    return None
+
+
+def _has_any_detailed_graph() -> bool:
+    return (
+        _find_full_detailed_pickle() is not None
         or _SUBSET_PICKLE.exists()
         or _SUBSET_EDGES.exists()
-    ),
-    reason="Required test data not generated in output/dropins-fis-detailed-stage5/ or output/dropins-schematization/",
+    )
+
+
+pytestmark = pytest.mark.skipif(
+    not _has_any_detailed_graph(),
+    reason="Required test data not generated in output/dropins-schematization-detailed/ or output/dropins-schematization/",
 )
 
 # All 14 reference lock complexes from Phase 1/2 (#165, #166) with their Stage 4/5
-# undirected domain boundary nodes.
+# undirected domain entry/exit and active external boundary nodes.
 COMPLEX_14_CASES = [
     (
         "volkeraksluizen",
         "FIS_8860743",
         "FIS_8866727",
-        {"FIS_8860743", "FIS_8860870", "FIS_8866727", "FIS_8867153"},
+        {"FIS_8860743", "FIS_8860870", "FIS_8866727", "FIS_8865019"},
     ),
     (
         "krammersluizen",
@@ -111,9 +124,10 @@ COMPLEX_14_CASES = [
 ]
 
 
-def load_graph() -> nx.Graph:
-    """Load the detailed integrated dropins graph as an undirected nx.Graph."""
-    for pickle_path in (_STAGE5_DETAILED_PICKLE, _SUBSET_PICKLE):
+@pytest.fixture(scope="module")
+def detailed_graph() -> nx.Graph:
+    """Load the detailed integrated dropins graph once as an undirected nx.Graph."""
+    for pickle_path in (*_FULL_DETAILED_CANDIDATES, _SUBSET_PICKLE):
         if pickle_path.exists():
             with open(pickle_path, "rb") as f:
                 G = pickle.load(f)
@@ -128,12 +142,19 @@ def load_graph() -> nx.Graph:
     return G
 
 
-def test_scenario_1_chamber_18373_volkerak():
+@pytest.fixture(scope="module")
+def detailed_largest_component(detailed_graph: nx.Graph) -> set:
+    """Return the largest connected component of the detailed undirected graph."""
+    largest = max(nx.connected_components(detailed_graph), key=len)
+    return largest
+
+
+def test_scenario_1_chamber_18373_volkerak(detailed_graph: nx.Graph):
     """
     Scenario 1: Chamber 18373 (Volkeraksluizen) is spliced into the undirected graph
-    and connected between its domain boundaries.
+    and connects between its domain boundaries FIS_8860743 and FIS_8866727.
     """
-    G = load_graph()
+    G = detailed_graph
 
     start_node = "chamber_18373_start"
     end_node = "chamber_18373_end"
@@ -142,14 +163,16 @@ def test_scenario_1_chamber_18373_volkerak():
     assert G.has_edge(start_node, end_node), (
         f"Direct chamber edge missing between {start_node} and {end_node}"
     )
+    assert nx.has_path(G, "FIS_8860743", start_node)
+    assert nx.has_path(G, end_node, "FIS_8866727")
 
 
-def test_scenario_2_volkerak_sluizen():
+def test_scenario_2_volkerak_sluizen(detailed_graph: nx.Graph):
     """
     Scenario 2: Volkeraksluizen chambers (6428, 24817, 7083) are connected
-    on undirected routes between the domain boundaries.
+    on undirected routes between the domain boundaries FIS_8860743 and FIS_8866727.
     """
-    G = load_graph()
+    G = detailed_graph
 
     chamber_ids = ["6428", "24817", "7083"]
     for ch_id in chamber_ids:
@@ -159,17 +182,23 @@ def test_scenario_2_volkerak_sluizen():
             pytest.skip(f"Data for Chamber {ch_id} missing from graph")
 
         assert ch_end in G
-        assert nx.has_path(G, ch_start, ch_end), (
-            f"Chamber {ch_id} start and end should be connected"
+        assert G.has_edge(ch_start, ch_end), (
+            f"Direct chamber edge missing for chamber {ch_id}"
+        )
+        assert nx.has_path(G, "FIS_8860743", ch_start), (
+            f"Chamber {ch_id} start not connected to Volkerak north boundary"
+        )
+        assert nx.has_path(G, ch_end, "FIS_8866727"), (
+            f"Chamber {ch_id} end not connected to Volkerak south boundary"
         )
 
 
-def test_scenario_3_krammerjachtensluis():
+def test_scenario_3_krammerjachtensluis(detailed_graph: nx.Graph):
     """
     Scenario 3: Krammerjachtensluis chambers (7617764, 7069818) are present and
-    connected on undirected routes.
+    connected to the Krammer domain boundaries on undirected routes.
     """
-    G = load_graph()
+    G = detailed_graph
 
     for ch_id in ["7617764", "7069818"]:
         ch_start = f"chamber_{ch_id}_start"
@@ -178,17 +207,19 @@ def test_scenario_3_krammerjachtensluis():
             pytest.skip(f"Chamber {ch_id} not found in graph")
 
         assert ch_end in G
-        assert nx.has_path(G, ch_start, ch_end), (
-            f"Chamber {ch_id} start and end should be connected"
+        assert G.has_edge(ch_start, ch_end), (
+            f"Direct chamber edge missing for chamber {ch_id}"
         )
+        assert nx.has_path(G, "FIS_8864545", ch_start)
+        assert nx.has_path(G, ch_end, "FIS_8866248")
 
 
-def test_scenario_4_krammersluizen():
+def test_scenario_4_krammersluizen(detailed_graph: nx.Graph):
     """
     Scenario 4: Krammersluizen chambers (38644, 56085) are present and connected
-    on undirected routes.
+    between the Krammer domain boundaries FIS_8864545 and FIS_8866248.
     """
-    G = load_graph()
+    G = detailed_graph
 
     for ch_id in ["38644", "56085"]:
         ch_start = f"chamber_{ch_id}_start"
@@ -197,26 +228,41 @@ def test_scenario_4_krammersluizen():
             pytest.skip(f"Chamber {ch_id} not found in graph")
 
         assert ch_end in G
-        assert nx.has_path(G, ch_start, ch_end), (
-            f"Chamber {ch_id} start and end should be connected"
+        assert G.has_edge(ch_start, ch_end), (
+            f"Direct chamber edge missing for chamber {ch_id}"
         )
+        assert nx.has_path(G, "FIS_8864545", ch_start)
+        assert nx.has_path(G, ch_end, "FIS_8866248")
 
 
 @pytest.mark.skipif(
-    not _STAGE5_DETAILED_PICKLE.exists(),
-    reason="Requires full Stage 5 detailed graph in output/dropins-fis-detailed-stage5/graph.pickle",
+    _find_full_detailed_pickle() is None,
+    reason="Requires full Stage 5 detailed graph in output/dropins-schematization-detailed/graph.pickle",
 )
 @pytest.mark.parametrize(
     "name,entry_node,exit_node,boundary_nodes",
     COMPLEX_14_CASES,
     ids=[c[0] for c in COMPLEX_14_CASES],
 )
-def test_14_complexes_undirected_routes(name, entry_node, exit_node, boundary_nodes):
-    """Verify all 14 reference lock complexes route through chamber nodes on the undirected graph."""
-    G = load_graph()
+def test_14_complexes_undirected_routes(
+    detailed_graph: nx.Graph,
+    detailed_largest_component: set,
+    name: str,
+    entry_node: str,
+    exit_node: str,
+    boundary_nodes: set,
+):
+    """Verify all 14 reference lock complexes route through chamber nodes in the main network."""
+    G = detailed_graph
 
     assert entry_node in G, f"{name}: entry_node {entry_node} missing"
     assert exit_node in G, f"{name}: exit_node {exit_node} missing"
+    assert entry_node in detailed_largest_component, (
+        f"{name}: entry_node {entry_node} is outside the largest connected component"
+    )
+    assert exit_node in detailed_largest_component, (
+        f"{name}: exit_node {exit_node} is outside the largest connected component"
+    )
     assert nx.has_path(G, entry_node, exit_node), (
         f"{name}: no undirected path between {entry_node} and {exit_node}"
     )
@@ -228,7 +274,7 @@ def test_14_complexes_undirected_routes(name, entry_node, exit_node, boundary_no
     )
 
     for bnode in boundary_nodes:
-        if bnode in G:
-            assert nx.has_path(G, entry_node, bnode), (
-                f"{name}: boundary node {bnode} is disconnected from {entry_node}"
-            )
+        assert bnode in G, f"{name}: expected boundary node {bnode} missing from graph"
+        assert nx.has_path(G, entry_node, bnode), (
+            f"{name}: boundary node {bnode} is disconnected from {entry_node}"
+        )
