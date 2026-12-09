@@ -151,45 +151,64 @@ def detailed_largest_component(detailed_graph: nx.Graph) -> set:
 
 def test_scenario_1_chamber_18373_volkerak(detailed_graph: nx.Graph):
     """
-    Scenario 1: Chamber 18373 (Volkeraksluizen) is spliced into the undirected graph
-    and connects between its domain boundaries FIS_8860743 and FIS_8866727.
+    Scenario 1: Jachtensluis Volkeraksluizen (Chamber 18373) is split by embedded
+    bridge opening 9689 directly inside the chamber route:
+    chamber_18373_start -> opening_9689_start -> opening_9689_end -> chamber_18373_end.
     """
     G = detailed_graph
 
     start_node = "chamber_18373_start"
     end_node = "chamber_18373_end"
+    op_start = "opening_9689_start"
+    op_end = "opening_9689_end"
     assert start_node in G, f"{start_node} not found in graph"
     assert end_node in G, f"{end_node} not found in graph"
-    assert G.has_edge(start_node, end_node), (
-        f"Direct chamber edge missing between {start_node} and {end_node}"
+    assert op_start in G, f"{op_start} not found in graph"
+    assert op_end in G, f"{op_end} not found in graph"
+
+    path = nx.shortest_path(G, start_node, end_node)
+    assert path == [start_node, op_start, op_end, end_node], (
+        f"Expected opening 9689 inside chamber 18373, got path {path}"
     )
-    assert nx.has_path(G, "FIS_8860743", start_node)
-    assert nx.has_path(G, end_node, "FIS_8866727")
+    assert nx.has_path(G, "FIS_8865137", start_node)
+    assert nx.has_path(G, end_node, "FIS_8866595")
 
 
 def test_scenario_2_volkerak_sluizen(detailed_graph: nx.Graph):
     """
-    Scenario 2: Volkeraksluizen chambers (6428, 24817, 7083) are connected
-    on undirected routes between the domain boundaries FIS_8860743 and FIS_8866727.
+    Scenario 2: Volkeraksluizen commercial chambers (6428, 24817, 7083) each pass
+    through their mapped embedded bridge opening (43247, 9802, 39854) on the exit
+    route to lock_42863_merge.
     """
     G = detailed_graph
 
-    chamber_ids = ["6428", "24817", "7083"]
-    for ch_id in chamber_ids:
+    matches = [("6428", "43247"), ("24817", "9802"), ("7083", "39854")]
+    merge_node = "lock_42863_merge"
+    assert merge_node in G
+
+    for ch_id, op_id in matches:
         ch_start = f"chamber_{ch_id}_start"
         ch_end = f"chamber_{ch_id}_end"
+        op_start = f"opening_{op_id}_start"
+        op_end = f"opening_{op_id}_end"
         if ch_start not in G:
             pytest.skip(f"Data for Chamber {ch_id} missing from graph")
 
         assert ch_end in G
+        assert op_start in G
+        assert op_end in G
         assert G.has_edge(ch_start, ch_end), (
             f"Direct chamber edge missing for chamber {ch_id}"
+        )
+        exit_path = nx.shortest_path(G, ch_end, merge_node)
+        assert exit_path == [ch_end, op_start, op_end, merge_node], (
+            f"Expected opening {op_id} on chamber {ch_id} exit, got {exit_path}"
         )
         assert nx.has_path(G, "FIS_8860743", ch_start), (
             f"Chamber {ch_id} start not connected to Volkerak north boundary"
         )
-        assert nx.has_path(G, ch_end, "FIS_8866727"), (
-            f"Chamber {ch_id} end not connected to Volkerak south boundary"
+        assert nx.has_path(G, merge_node, "FIS_8866727"), (
+            "Volkerak merge node not connected to south boundary"
         )
 
 
@@ -267,10 +286,17 @@ def test_14_complexes_undirected_routes(
         f"{name}: no undirected path between {entry_node} and {exit_node}"
     )
 
-    path = nx.shortest_path(G, entry_node, exit_node)
-    chamber_nodes = [n for n in path if isinstance(n, str) and n.startswith("chamber_")]
-    assert chamber_nodes, (
-        f"{name}: shortest path {path} did not traverse any chamber_ node"
+    # Verify at least one simple route between entry and exit traverses a chamber_ node
+    # (a parallel weir or standalone bridge arm may be shorter in hops/length).
+    chamber_route_found = False
+    for path in nx.shortest_simple_paths(G, entry_node, exit_node):
+        if any(isinstance(n, str) and n.startswith("chamber_") for n in path):
+            chamber_route_found = True
+            break
+        if len(path) > 12:
+            break
+    assert chamber_route_found, (
+        f"{name}: no short route between {entry_node} and {exit_node} traversed a chamber_ node"
     )
 
     for bnode in boundary_nodes:

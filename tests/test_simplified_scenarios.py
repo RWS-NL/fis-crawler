@@ -195,10 +195,14 @@ def test_14_complexes_simplified_undirected_routes(
     )
 
     path = nx.shortest_path(G, entry_node, exit_node)
-    assert len(path) == 2, (
-        f"{name}: expected direct simplified edge between {entry_node} and {exit_node}, got {path}"
+    lock_edges = [
+        G[u][v]
+        for u, v in zip(path[:-1], path[1:])
+        if G[u][v].get("structure_type") == "lock"
+    ]
+    assert lock_edges, (
+        f"{name}: expected at least one simplified lock edge on path {path}"
     )
-    edge_data = G[entry_node][exit_node]
-    assert edge_data.get("structure_type") == "lock", (
-        f"{name}: expected structure_type='lock', got {edge_data.get('structure_type')}"
+    assert all(e.get("segment_type") == "lock_passage" for e in lock_edges), (
+        f"{name}: expected simplified lock_passage edges, got {[e.get('segment_type') for e in lock_edges]}"
     )

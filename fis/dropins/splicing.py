@@ -5,14 +5,17 @@ import pandas as pd
 import geopandas as gpd
 from shapely import wkt
 from shapely.geometry import LineString, Point, mapping
+from shapely.ops import substring
 from tqdm import tqdm
-from pyproj import Geod
+from pyproj import Geod, Transformer
 
 from fis.splicer import FairwaySplicer, StructureCut
 from fis import settings, utils
 
 logger = logging.getLogger(__name__)
 geod = Geod(ellps="WGS84")
+_TO_RD = Transformer.from_crs("EPSG:4326", settings.PROJECTED_CRS, always_xy=True)
+_TO_WGS84 = Transformer.from_crs(settings.PROJECTED_CRS, "EPSG:4326", always_xy=True)
 
 
 def _node_point_4326(graph: Any, node: Any) -> Optional[Point]:
@@ -147,6 +150,272 @@ def _resolve_group_boundaries(
     return result
 
 
+def _project_line(line: LineString, transformer: Transformer) -> LineString:
+    """Reproject a LineString using a pyproj Transformer."""
+    xs, ys = zip(*line.coords)
+    tx, ty = transformer.transform(xs, ys)
+    projected = LineString(zip(tx, ty))
+    return projected
+
+
+def _project_point(pt: Point, transformer: Transformer) -> Point:
+    """Reproject a Point using a pyproj Transformer."""
+    tx, ty = transformer.transform(pt.x, pt.y)
+    projected = Point(tx, ty)
+    return projected
+
+
+def _extract_linear_chain(
+    internal_edges: Set[Tuple[Any, Any]],
+    entry_node: Any,
+    exit_node: Any,
+) -> Optional[List[Tuple[Any, Any]]]:
+    """Return an ordered edge chain from ``entry_node`` to ``exit_node`` if ``internal_edges`` is a simple path."""
+    if not internal_edges or entry_node == exit_node:
+        return None
+    adj: Dict[Any, List[Any]] = {}
+    for u, v in internal_edges:
+        adj.setdefault(u, []).append(v)
+        adj.setdefault(v, []).append(u)
+    if entry_node not in adj or exit_node not in adj:
+        return None
+    if len(adj[entry_node]) != 1 or len(adj[exit_node]) != 1:
+        return None
+    for node, neighbors in adj.items():
+        if node not in (entry_node, exit_node) and len(neighbors) != 2:
+            return None
+
+    chain: List[Tuple[Any, Any]] = []
+    prev = None
+    curr = entry_node
+    visited = {entry_node}
+    while curr != exit_node:
+        next_candidates = [nb for nb in adj[curr] if nb != prev]
+        if len(next_candidates) != 1:
+            return None
+        nxt = next_candidates[0]
+        if nxt in visited:
+            return None
+        chain.append((curr, nxt))
+        visited.add(nxt)
+        prev, curr = curr, nxt
+
+    if len(chain) != len(internal_edges):
+        return None
+    return chain
+
+
+def _collect_item_geometries_4326(kind: str, obj: Dict[str, Any]) -> List[Any]:
+    """Collect chamber/opening geometries (or fallback complex geometry) in EPSG:4326."""
+    geoms: List[Any] = []
+    if kind == "lock":
+        for lk in obj.get("locks", []):
+            for ch in lk.get("chambers", []):
+                g = ch.get("geometry")
+                if isinstance(g, str):
+                    g = wkt.loads(g)
+                if g is not None and not g.is_empty:
+                    geoms.append(g)
+    elif kind == "bridge":
+        for op in obj.get("openings", []):
+            g = op.get("geometry")
+            if isinstance(g, str):
+                g = wkt.loads(g)
+            if g is not None and not g.is_empty:
+                geoms.append(g)
+
+    if not geoms:
+        g = obj.get("geometry")
+        if isinstance(g, str):
+            g = wkt.loads(g)
+        if g is not None and not g.is_empty:
+            geoms.append(g)
+    return geoms
+
+
+def _compute_cut_span_rd(
+    kind: str,
+    obj: Dict[str, Any],
+    line_rd: LineString,
+) -> Tuple[float, float]:
+    """Project a structure's footprint onto ``line_rd`` and return ``(d_start, d_end)`` in meters."""
+    geoms = _collect_item_geometries_4326(kind, obj)
+    projs: List[float] = []
+    has_polygon_or_line = False
+    for g in geoms:
+        if g.geom_type == "Point":
+            projs.append(line_rd.project(_project_point(g, _TO_RD)))
+        elif g.geom_type == "Polygon":
+            has_polygon_or_line = True
+            for x, y in g.exterior.coords:
+                projs.append(line_rd.project(_project_point(Point(x, y), _TO_RD)))
+        elif g.geom_type == "LineString":
+            has_polygon_or_line = True
+            for x, y in g.coords:
+                projs.append(line_rd.project(_project_point(Point(x, y), _TO_RD)))
+        else:
+            projs.append(line_rd.project(_project_point(g.centroid, _TO_RD)))
+
+    total_len = line_rd.length
+    if not projs:
+        mid = total_len / 2.0
+        half = min(25.0, mid)
+        span = (max(0.0, mid - half), min(total_len, mid + half))
+        return span
+
+    d_min = min(projs)
+    d_max = max(projs)
+    if kind == "lock":
+        pad = 50.0 if has_polygon_or_line else 100.0
+    else:
+        pad = 15.0 if has_polygon_or_line else 20.0
+
+    d_start = max(0.0, d_min - pad)
+    d_end = min(total_len, d_max + pad)
+    if d_end - d_start < 1.0:
+        mid = (d_start + d_end) / 2.0
+        d_start = max(0.0, mid - 5.0)
+        d_end = min(total_len, mid + 5.0)
+    span = (d_start, d_end)
+    return span
+
+
+def _splice_linear_domain_group(
+    graph: Any,
+    group: List[Tuple[str, Dict[str, Any]]],
+    chain: List[Tuple[Any, Any]],
+) -> bool:
+    """Slice only the structure-bearing edges of a linear chain, preserving original fairway geometry."""
+    oriented_edges: List[Tuple[Any, Any, LineString, LineString, Dict[str, Any]]] = []
+    for u, v in chain:
+        if not graph.has_edge(u, v):
+            return False
+        attrs = dict(graph[u][v])
+        geom = attrs.get("geometry")
+        if geom is None and attrs.get("geometry_wkt"):
+            geom = wkt.loads(attrs["geometry_wkt"])
+        if geom is None or geom.geom_type != "LineString":
+            return False
+        u_pt = _node_point_4326(graph, u)
+        if u_pt is not None:
+            if u_pt.distance(Point(geom.coords[0])) > u_pt.distance(
+                Point(geom.coords[-1])
+            ):
+                geom = LineString(list(geom.coords)[::-1])
+        line_rd = _project_line(geom, _TO_RD)
+        if line_rd.length <= 0.0:
+            return False
+        oriented_edges.append((u, v, geom, line_rd, attrs))
+
+    # Assign each complex in the group to the closest edge in the chain.
+    items_by_edge_idx: Dict[int, List[Tuple[str, Dict[str, Any]]]] = {}
+    for kind, obj in group:
+        geoms = _collect_item_geometries_4326(kind, obj)
+        if not geoms:
+            return False
+        rep_pts_rd = [_project_point(g.centroid, _TO_RD) for g in geoms]
+        best_idx = min(
+            range(len(oriented_edges)),
+            key=lambda idx: min(
+                oriented_edges[idx][3].distance(pt) for pt in rep_pts_rd
+            ),
+        )
+        items_by_edge_idx.setdefault(best_idx, []).append((kind, obj))
+
+    min_seg_m = 5.0
+    for idx, edge_items in items_by_edge_idx.items():
+        u, v, _geom_4326, line_rd, edge_attrs = oriented_edges[idx]
+        total_len = line_rd.length
+
+        cuts = []
+        for kind, obj in edge_items:
+            cid = utils.stringify_id(obj.get("id"))
+            struct_id = f"{kind}_{cid}"
+            d_start, d_end = _compute_cut_span_rd(kind, obj, line_rd)
+            cuts.append((d_start, d_end, struct_id, kind, obj))
+        cuts.sort(key=lambda item: item[0])
+
+        graph.remove_edge(u, v)
+        if graph.is_directed() and graph.has_edge(v, u):
+            graph.remove_edge(v, u)
+
+        def _add_fairway_subsegment(
+            src_node: Any, dst_node: Any, d0: float, d1: float
+        ) -> None:
+            sub_rd = substring(line_rd, d0, d1)
+            if sub_rd.is_empty or sub_rd.geom_type != "LineString":
+                p0 = _project_point(line_rd.interpolate(d0), _TO_WGS84)
+                p1 = _project_point(line_rd.interpolate(d1), _TO_WGS84)
+                sub_4326 = LineString([p0, p1])
+            else:
+                sub_4326 = _project_line(sub_rd, _TO_WGS84)
+            seg_attrs = edge_attrs.copy()
+            seg_attrs["geometry"] = sub_4326
+            seg_attrs["geometry_wkt"] = sub_4326.wkt
+            seg_attrs["length_m"] = geod.geometry_length(sub_4326)
+            seg_attrs["segment_type"] = "approach_or_exit"
+            graph.add_edge(src_node, dst_node, **seg_attrs)
+
+        prev_node = u
+        prev_d = 0.0
+        n_cuts = len(cuts)
+        for cut_idx, (raw_start, raw_end, struct_id, kind, obj) in enumerate(cuts):
+            d_start = max(prev_d, min(total_len, raw_start))
+            d_end = max(d_start, min(total_len, raw_end))
+
+            if d_start - prev_d > min_seg_m:
+                split_node = f"{struct_id}_split"
+                split_pt = _project_point(line_rd.interpolate(d_start), _TO_WGS84)
+                graph.add_node(
+                    split_node,
+                    id=split_node,
+                    node_id=split_node,
+                    node_type=f"{kind}_split",
+                    feature_type="node",
+                    geometry=split_pt,
+                    geometry_wkt=split_pt.wkt,
+                )
+                _add_fairway_subsegment(prev_node, split_node, prev_d, d_start)
+            else:
+                split_node = prev_node
+                split_pt = _node_point_4326(graph, split_node)
+                if split_pt is None:
+                    split_pt = _project_point(line_rd.interpolate(prev_d), _TO_WGS84)
+
+            is_last = cut_idx == n_cuts - 1
+            if not is_last or (total_len - d_end > min_seg_m):
+                merge_node = f"{struct_id}_merge"
+                merge_pt = _project_point(line_rd.interpolate(d_end), _TO_WGS84)
+                graph.add_node(
+                    merge_node,
+                    id=merge_node,
+                    node_id=merge_node,
+                    node_type=f"{kind}_merge",
+                    feature_type="node",
+                    geometry=merge_pt,
+                    geometry_wkt=merge_pt.wkt,
+                )
+            else:
+                merge_node = v
+                merge_pt = _node_point_4326(graph, merge_node)
+                if merge_pt is None:
+                    merge_pt = _project_point(line_rd.interpolate(total_len), _TO_WGS84)
+
+            obj["spliced_domain"] = {
+                "entry_node": split_node,
+                "exit_node": merge_node,
+                "entry_point": split_pt.wkt,
+                "exit_point": merge_pt.wkt,
+            }
+            prev_node = merge_node
+            prev_d = d_end
+
+        if prev_node != v:
+            _add_fairway_subsegment(prev_node, v, prev_d, total_len)
+
+    return True
+
+
 def splice_graph_domains(
     base_graph: Any,
     lock_complexes: List[Dict[str, Any]],
@@ -226,6 +495,15 @@ def splice_graph_domains(
                 entry_node,
                 exit_node,
             )
+            continue
+
+        linear_chain = _extract_linear_chain(internal_edges, entry_node, exit_node)
+        if linear_chain is not None and _splice_linear_domain_group(
+            graph, group, linear_chain
+        ):
+            for u_c, v_c in linear_chain:
+                protected_nodes.add(u_c)
+                protected_nodes.add(v_c)
             continue
 
         for u, v in internal_edges:
@@ -378,14 +656,28 @@ def splice_graph_with_dropins(
             continue
 
         segments = FairwaySplicer(line_rd).splice(cuts)
+        if not segments:
+            continue
         graph.remove_edge(u, v)
 
+        def _connect_gap(node_a: Any, node_b: Any) -> None:
+            if node_a == node_b or graph.has_edge(node_a, node_b):
+                return
+            pt_a = _node_point_4326(graph, node_a)
+            pt_b = _node_point_4326(graph, node_b)
+            if pt_a is None or pt_b is None:
+                return
+            gap_line = LineString([pt_a, pt_b])
+            gap_attrs = edge_attrs.copy()
+            gap_attrs["geometry"] = gap_line
+            gap_attrs["geometry_wkt"] = gap_line.wkt
+            gap_attrs["length_m"] = geod.geometry_length(gap_line)
+            gap_attrs["segment_type"] = "approach_or_exit"
+            graph.add_edge(node_a, node_b, **gap_attrs)
+
+        prev_target_node = u
         for segment in segments:
-            seg_4326 = (
-                gpd.GeoSeries([segment.geometry], crs=projected_crs)
-                .to_crs("EPSG:4326")
-                .iloc[0]
-            )
+            seg_4326 = _project_line(segment.geometry, _TO_WGS84)
             source_node, is_start_junc = _determine_source_node(
                 segment, u, dropins_on_sec, seg_4326
             )
@@ -419,7 +711,11 @@ def splice_graph_with_dropins(
                     geometry=Point(seg_4326.coords[-1]),
                     geometry_wkt=Point(seg_4326.coords[-1]).wkt,
                 )
+            _connect_gap(prev_target_node, source_node)
             graph.add_edge(source_node, target_node, **seg_attrs)
+            prev_target_node = target_node
+
+        _connect_gap(prev_target_node, v)
 
     return graph
 
