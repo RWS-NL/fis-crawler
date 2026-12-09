@@ -65,7 +65,8 @@ def main():
         fis_edges = fis_edges.to_crs(epsg=28992)
 
     # Type safety
-    fis_edges["Id"] = fis_edges["Id"].astype("string")
+    fis_edges = fis_edges.reset_index(drop=True)
+    fis_edges["Id"] = fis_edges.index.astype("string")
     bivas_arcs["ID"] = bivas_arcs["ID"].astype("string")
 
     # Determine FIS match column (prefer route_code if populated, fallback to VinCode)
@@ -94,7 +95,7 @@ def main():
 
     # Calculate Route Extents
     fis_max_km = (
-        fis_edges.groupby("match_code_norm")[["RouteKmBegin", "RouteKmEnd"]]
+        fis_edges.groupby("match_code_norm")[["route_km_begin", "route_km_end"]]
         .max()
         .max(axis=1)
     )
