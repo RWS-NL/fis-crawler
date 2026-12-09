@@ -16,7 +16,10 @@ from fis.dropins.terminals import generate_terminal_graph_features
 from fis.dropins.berths import generate_berth_graph_features
 from fis.dropins.harbours import generate_harbour_graph_features
 from fis.lock.graph import build_graph_features as lock_graph_features
-from fis.bridge.graph import build_graph_features as bridge_graph_features
+from fis.bridge.graph import (
+    _build_opening_features,
+    build_graph_features as bridge_graph_features,
+)
 from fis import utils
 
 logger = logging.getLogger(__name__)
@@ -43,6 +46,18 @@ def build_integrated_dropins_graph(
     enriched/merged graph instead of rebuilding fairway segments from raw sections.
     """
     active_harbours = harbours if (include_harbours and harbours) else []
+    if base_graph is not None and active_harbours:
+        existing_harbour_ids = {
+            utils.stringify_id(d.get("harbour_id") or str(n).split("harbour_")[-1])
+            for n, d in base_graph.nodes(data=True)
+            if d.get("node_type") == "harbour"
+        }
+        if existing_harbour_ids:
+            active_harbours = [
+                h
+                for h in active_harbours
+                if utils.stringify_id(h.get("id")) not in existing_harbour_ids
+            ]
     embedded_bridges = identify_embedded_structures(lock_complexes, bridge_complexes)
     embedded_ids = {utils.stringify_id(k) for k in embedded_bridges.keys()}
     standalone_bridges = []
@@ -120,6 +135,28 @@ def build_integrated_dropins_graph(
 
     logger.info("Generating internal domain graph features for detailed bridges...")
     all_features.extend(bridge_graph_features(detailed_bridges))
+
+    if mode == "detailed" and embedded_bridges:
+        emitted_opening_ids = {
+            utils.stringify_id(f["properties"].get("opening_id"))
+            for f in all_features
+            if f["properties"].get("node_type") == "opening_start"
+        }
+        for bridge in bridge_complexes:
+            bid = utils.stringify_id(bridge.get("id"))
+            for opening in bridge.get("openings", []):
+                oid = utils.stringify_id(opening.get("id"))
+                if (
+                    oid in embedded_bridges
+                    and oid not in emitted_opening_ids
+                    and opening.get("geometry")
+                ):
+                    all_features.extend(
+                        _build_opening_features(
+                            opening, bid, oid, None, None, None, None, None
+                        )
+                    )
+                    emitted_opening_ids.add(oid)
 
     logger.info("Generating terminal nodes and access edges...")
     all_features.extend(generate_terminal_graph_features(terminals))

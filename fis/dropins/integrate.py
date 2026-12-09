@@ -56,12 +56,26 @@ def _detect_complex_boundaries(
     overrides: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Boundary detection: group locks by ``disk_complex_id`` and resolve graph domains."""
-    merged = merge_complexes_by_disk_id(enriched_locks)
     if base_graph is None:
+        merged = merge_complexes_by_disk_id(enriched_locks)
         return merged
 
     if overrides is None:
         overrides = load_lock_complex_overrides()
+
+    # Keep locks with an explicit override separate so distinct arms sharing a
+    # disk_complex_id (e.g. Volkeraksluizen 42863 vs jachtensluis 52078) are not
+    # forced onto a single combined domain.
+    overridden_locks = []
+    regular_locks = []
+    for lk in enriched_locks:
+        lid = utils.stringify_id(lk.get("id"))
+        if lid and lid in overrides:
+            overridden_locks.append(lk)
+        else:
+            regular_locks.append(lk)
+
+    merged = overridden_locks + merge_complexes_by_disk_id(regular_locks)
 
     logger.info("Running boundary detection for %d lock complexes...", len(merged))
     domains_by_lock_id: Dict[str, Dict[str, Any]] = {}

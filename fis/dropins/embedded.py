@@ -155,11 +155,14 @@ def inject_embedded_bridges(
             line_geom = _parse_geom(edge["geometry"])
             if isinstance(line_geom, LineString):
                 dist = line_geom.distance(op_geom)
-                if best_edge is None or dist < best_dist - 1e-3:
+                # Tolerance in EPSG:4326 degrees (~0.1 m) so an opening sitting
+                # inside a chamber (0 m from chamber_route, tens of meters from
+                # chamber_exit) is spliced into chamber_route rather than folding back.
+                if best_edge is None or dist < best_dist - 1e-6:
                     best_dist = dist
                     best_edge = edge
                     best_line_geom = line_geom
-                elif abs(dist - best_dist) <= 1e-3:
+                elif abs(dist - best_dist) <= 1e-6:
                     e_type = edge["properties"].get("segment_type")
                     b_type = best_edge["properties"].get("segment_type")
                     if priority.get(e_type, 1) > priority.get(b_type, 1):
@@ -174,8 +177,16 @@ def inject_embedded_bridges(
 
         items_to_remove.add(best_edge["properties"]["id"])
 
+        # Align the embedded opening's start/end nodes and bridge_passage edge with
+        # the chamber edge azimuth so the passage lies inline instead of sticking out.
+        c_start = best_line_geom.coords[0]
+        c_end = best_line_geom.coords[-1]
+        op_start_geom, op_end_geom = _align_embedded_opening_features(
+            features, op_id, op_geom, c_start, c_end
+        )
+
         new_feats = _splice_chamber_route_for_bridge(
-            best_edge, best_line_geom, op_geom, op_id
+            best_edge, best_line_geom, op_start_geom, op_end_geom, op_id
         )
         new_features.extend(new_feats)
 
@@ -226,8 +237,56 @@ def _find_bridge_id_from_opening(bridge_complexes, op_id):
     return None
 
 
+def _align_embedded_opening_features(
+    features: List[Dict],
+    op_id: str,
+    op_center: Point,
+    line_start_xy: tuple,
+    line_end_xy: tuple,
+):
+    """Orient an embedded opening's start/end nodes and passage edge along the chamber edge."""
+    from pyproj import Geod
+    from shapely.geometry import mapping
+
+    geod = Geod(ellps="WGS84")
+    azimuth = 0.0
+    if line_start_xy != line_end_xy:
+        azimuth, _, _ = geod.inv(
+            line_start_xy[0], line_start_xy[1], line_end_xy[0], line_end_xy[1]
+        )
+
+    half_len = settings.BRIDGE_PASSAGE_LENGTH_M / 2.0
+    lon1, lat1, _ = geod.fwd(op_center.x, op_center.y, azimuth, -half_len)
+    lon2, lat2, _ = geod.fwd(op_center.x, op_center.y, azimuth, half_len)
+    op_start_geom = Point(lon1, lat1)
+    op_end_geom = Point(lon2, lat2)
+    passage_line = LineString([op_start_geom, op_end_geom])
+
+    op_start_id = f"opening_{op_id}_start"
+    op_end_id = f"opening_{op_id}_end"
+    for feat in features:
+        props = feat["properties"]
+        fid = props.get("id")
+        if fid == op_start_id:
+            feat["geometry"] = mapping(op_start_geom)
+        elif fid == op_end_id:
+            feat["geometry"] = mapping(op_end_geom)
+        elif props.get("segment_type") == "bridge_passage" and str(
+            props.get("opening_id")
+        ) == str(op_id):
+            feat["geometry"] = mapping(passage_line)
+            props["length_m"] = geod.geometry_length(passage_line)
+
+    aligned = (op_start_geom, op_end_geom)
+    return aligned
+
+
 def _splice_chamber_route_for_bridge(
-    edge_feature, line_geom: LineString, op_geom: Point, op_id: str
+    edge_feature,
+    line_geom: LineString,
+    op_start_geom: Point,
+    op_end_geom: Point,
+    op_id: str,
 ) -> List[Dict]:
     from pyproj import Geod
 
@@ -237,7 +296,7 @@ def _splice_chamber_route_for_bridge(
     op_start = f"opening_{op_id}_start"
     op_end = f"opening_{op_id}_end"
 
-    proj_dist = line_geom.project(op_geom)
+    proj_dist = line_geom.project(op_start_geom)
 
     parts = _cut_line_at_distance(line_geom, proj_dist)
     orig_p = edge_feature["properties"]
@@ -249,36 +308,38 @@ def _splice_chamber_route_for_bridge(
 
     if parts[0] and parts[0].length > 0:
         coords = list(parts[0].coords)
-        coords[-1] = op_geom.coords[0]
+        coords[-1] = op_start_geom.coords[0]
         parts[0] = LineString(coords)
         p1["length_m"] = geod.geometry_length(parts[0])
         new_features.append(
             {"type": "Feature", "geometry": mapping(parts[0]), "properties": p1}
         )
     else:
-        p1["length_m"] = 0.0
+        fallback_p1 = LineString([Point(line_geom.coords[0]), op_start_geom])
+        p1["length_m"] = geod.geometry_length(fallback_p1)
         new_features.append(
             {
                 "type": "Feature",
-                "geometry": mapping(LineString([Point(line_geom.coords[0]), op_geom])),
+                "geometry": mapping(fallback_p1),
                 "properties": p1,
             }
         )
 
     if parts[1] and parts[1].length > 0:
         coords = list(parts[1].coords)
-        coords[0] = op_geom.coords[0]
+        coords[0] = op_end_geom.coords[0]
         parts[1] = LineString(coords)
         p2["length_m"] = geod.geometry_length(parts[1])
         new_features.append(
             {"type": "Feature", "geometry": mapping(parts[1]), "properties": p2}
         )
     else:
-        p2["length_m"] = 0.0
+        fallback_p2 = LineString([op_end_geom, Point(line_geom.coords[-1])])
+        p2["length_m"] = geod.geometry_length(fallback_p2)
         new_features.append(
             {
                 "type": "Feature",
-                "geometry": mapping(LineString([op_geom, Point(line_geom.coords[-1])])),
+                "geometry": mapping(fallback_p2),
                 "properties": p2,
             }
         )

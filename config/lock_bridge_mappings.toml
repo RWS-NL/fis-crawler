@@ -37,8 +37,8 @@
 # Define custom start/end junction node overrides for specific lock complexes if dynamic traversal fails
 # format: lock_complex_id = { entry_node = "FIS_xxx", exit_node = "FIS_yyy" }
 "49032" = { entry_node = "FIS_8864666", exit_node = "FIS_8865102" }  # Sluis Weurt
-"42863" = { entry_node = "FIS_8860743", exit_node = "FIS_8866727", split_nodes = ["FIS_8860743", "FIS_8860870"], merge_nodes = ["FIS_8866727", "FIS_8867153"] }  # Volkeraksluizen Commercial
-"52078" = { entry_node = "FIS_8860743", exit_node = "FIS_8866727", split_nodes = ["FIS_8860743", "FIS_8860870"], merge_nodes = ["FIS_8866727", "FIS_8867153"] }  # Volkerak Jachtensluis sharing boundary
+"42863" = { entry_node = "FIS_8862498", exit_node = "FIS_8868426" }  # Volkeraksluizen Commercial
+"52078" = { entry_node = "FIS_8865137", exit_node = "FIS_8866595" }  # Volkerak Jachtensluis
 "50750" = { entry_node = "FIS_8864384", exit_node = "FIS_59275858" } # Oranjesluizen
 "15772" = { entry_node = "FIS_8864239", exit_node = "FIS_8860933" }  # Lorentzsluizen (using chamber id as complex placeholder)
 

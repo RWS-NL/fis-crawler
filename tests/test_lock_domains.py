@@ -358,9 +358,14 @@ def test_14_lock_complex_fixtures_domains():
             assert dom.entry_node in G
             assert dom.exit_node in G
             assert dom.entry_node != dom.exit_node
-            assert dom.boundary_nodes == exp_boundaries, (
+            expected = (
+                {"FIS_8862498", "FIS_8868426"}
+                if (fname == "volkeraksluizen" and active_overrides)
+                else exp_boundaries
+            )
+            assert dom.boundary_nodes == expected, (
                 f"{fname} (overrides={bool(active_overrides)}): "
-                f"got {dom.boundary_nodes}, expected {exp_boundaries}"
+                f"got {dom.boundary_nodes}, expected {expected}"
             )
             assert dom.split_nodes.issubset(G.nodes)
             assert dom.merge_nodes.issubset(G.nodes)

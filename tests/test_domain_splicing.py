@@ -291,3 +291,83 @@ def test_overlapping_lock_and_bridge_domains_and_simplified_mode(tmp_path):
     }
     assert lock_passages.iloc[0]["dim_usable_length"] == 200.0
     assert lock_passages.iloc[0]["dim_gate_width"] == 24.0
+
+
+def test_splice_domain_reconnects_internal_node_with_external_branch():
+    """Internal domain nodes that have external edges must stay connected after splicing."""
+    from fis.dropins.splicing import splice_graph_domains
+
+    G = _parallel_network_graph()
+    # Attach an external side branch (e.g. harbour or south fairway) to internal node A1
+    G.add_node("SIDE_EXT", geometry=Point(5.016, 52.01), node_type="junction")
+    G.add_edge(
+        "A1",
+        "SIDE_EXT",
+        id="sec_side",
+        geometry=LineString([(5.015, 52.002), (5.016, 52.01)]),
+    )
+
+    lock_complexes = [
+        {
+            "id": "300",
+            "domain": {
+                "entry_node": "ENTRY",
+                "exit_node": "EXIT",
+                "boundary_nodes": ["ENTRY", "EXIT"],
+                "split_nodes": ["ENTRY"],
+                "merge_nodes": ["EXIT"],
+                "internal_nodes": ["A1", "A2"],
+                "internal_edges": [
+                    ["ENTRY", "A1"],
+                    ["A1", "EXIT"],
+                    ["ENTRY", "A2"],
+                    ["A2", "EXIT"],
+                ],
+            },
+        }
+    ]
+
+    spliced = splice_graph_domains(G, lock_complexes, [], {})
+    assert "A1" in spliced
+    assert "SIDE_EXT" in spliced
+    assert spliced.has_edge("A1", "SIDE_EXT")
+    assert spliced.has_edge("A1", "ENTRY") or spliced.has_edge("A1", "EXIT")
+
+
+def test_graph_validator_check_dropins_stage5(tmp_path):
+    """GraphValidator.check_dropins() detects Stage 5 node_type and segment_type attributes."""
+    from fis.graph.validation import GraphValidator
+
+    G = nx.Graph()
+    G.add_node("FIS_1", node_type="junction", geometry=Point(5.0, 52.0))
+    G.add_node("chamber_1_start", node_type="chamber_start", geometry=Point(5.01, 52.0))
+    G.add_node("chamber_1_end", node_type="chamber_end", geometry=Point(5.02, 52.0))
+    G.add_node("opening_1_start", node_type="opening_start", geometry=Point(5.03, 52.0))
+    G.add_node("opening_1_end", node_type="opening_end", geometry=Point(5.04, 52.0))
+    G.add_edge(
+        "chamber_1_start",
+        "chamber_1_end",
+        structure_type="lock",
+        segment_type="chamber_route",
+        geometry=LineString([(5.01, 52.0), (5.02, 52.0)]),
+    )
+    G.add_edge(
+        "opening_1_start",
+        "opening_1_end",
+        structure_type="bridge",
+        segment_type="bridge_passage",
+        geometry=LineString([(5.03, 52.0), (5.04, 52.0)]),
+    )
+
+    schema_path = tmp_path / "schema.toml"
+    schema_path.write_text("[attributes.nodes]\n[attributes.edges]\n", encoding="utf-8")
+
+    validator = GraphValidator(G, schema_path)
+    result = validator.check_dropins()
+
+    assert result["status"] == "PASS"
+    assert result["locks_present"] is True
+    assert result["bridges_present"] is True
+    assert result["chambers_present"] is True
+    assert result["openings_present"] is True
+    assert result["total_splices"] == 2
