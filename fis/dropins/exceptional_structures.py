@@ -35,17 +35,6 @@ def load_exceptional_structure_overrides(
     return overrides
 
 
-def _to_point_4326(geom: Any) -> Optional[Point]:
-    """Normalize a Shapely geometry or WKT string to an EPSG:4326 Point."""
-    if geom is None or (isinstance(geom, float) and pd.isna(geom)):
-        return None
-    parsed = wkt.loads(geom) if isinstance(geom, str) else geom
-    if parsed is None or parsed.is_empty:
-        return None
-    pt = parsed if parsed.geom_type == "Point" else parsed.centroid
-    return pt
-
-
 def _build_section_spatial_index(
     sections: pd.DataFrame,
 ) -> Tuple[Dict[str, Any], Optional[STRtree], List[str], List[Any]]:
@@ -147,18 +136,12 @@ def load_exceptional_structure_dropins(
         if stype != _DEFAULT_EXCEPTIONAL_TYPE and esid not in overrides:
             continue
 
-        pt_4326: Optional[Point] = None
-        if "geometry" in override and isinstance(override["geometry"], (list, tuple)):
+        if "geometry" in override:
             lat, lon = override["geometry"]
             pt_4326 = Point(float(lon), float(lat))
         else:
-            pt_4326 = _to_point_4326(row.get("geometry"))
-
-        if pt_4326 is None:
-            logger.warning(
-                "Exceptional structure %s has no valid geometry; skipping.", esid
-            )
-            continue
+            geom = row["geometry"]
+            pt_4326 = geom if geom.geom_type == "Point" else geom.centroid
 
         raw_sec_id = utils.stringify_id(
             row.get("FairwaySectionId", row.get("section_id"))
