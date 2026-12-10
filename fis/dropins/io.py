@@ -12,6 +12,7 @@ from fis import utils
 from fis.dropins.terminals import build_terminals_gdf
 from fis.dropins.berths import build_berths_gdf
 from fis.dropins.harbours import build_harbours_gdf
+from fis.dropins.exceptional_structures import build_exceptional_structures_gdf
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,7 @@ def export_graph(
     berths: List[Dict],
     output_dir: pathlib.Path,
     harbours: List[Dict] = None,
+    exceptional_structures: List[Dict] = None,
 ):
     """Exports the generated graph features to GeoJSON/GeoParquet."""
     import networkx as nx
@@ -173,6 +175,7 @@ def export_graph(
         edges_gdf,
         output_dir,
         harbours=harbours or [],
+        exceptional_structures=exceptional_structures or [],
     )
 
 
@@ -184,6 +187,7 @@ def export_spliced_graph(
     berths: List[Dict],
     output_dir: pathlib.Path,
     harbours: List[Dict] = None,
+    exceptional_structures: List[Dict] = None,
 ):
     """Export an existing NetworkX graph spliced with drop-ins to pickle and GeoParquet/GeoJSON."""
     from shapely import wkt
@@ -249,6 +253,7 @@ def export_spliced_graph(
         edges_gdf,
         output_dir,
         harbours=harbours or [],
+        exceptional_structures=exceptional_structures or [],
     )
 
 
@@ -470,6 +475,7 @@ def _export_dataframes(
     edges_gdf,
     output_dir,
     harbours=None,
+    exceptional_structures=None,
 ):
     from fis.lock.graph import (
         build_locks_gdf,
@@ -491,6 +497,9 @@ def _export_dataframes(
         "terminals": build_terminals_gdf(terminals),
         "berths": build_berths_gdf(berths),
         "harbours": build_harbours_gdf(harbours or []),
+        "exceptional_structures": build_exceptional_structures_gdf(
+            exceptional_structures or []
+        ),
     }
 
     schema = utils.load_schema()

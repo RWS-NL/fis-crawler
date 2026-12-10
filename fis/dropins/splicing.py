@@ -660,6 +660,47 @@ def splice_graph_with_dropins(
             continue
         graph.remove_edge(u, v)
 
+        exceptional_by_node_id = {
+            f"exceptional_structure_{utils.stringify_id(d['obj'].get('id', d['obj'].get('Id')))}": d[
+                "obj"
+            ]
+            for d in dropins_on_sec
+            if d.get("type") == "exceptional"
+        }
+
+        def _exceptional_navigable_for_pair(node_a: Any, node_b: Any) -> Optional[bool]:
+            flags = [
+                bool(exceptional_by_node_id[n].get("navigable", False))
+                for n in (node_a, node_b)
+                if n in exceptional_by_node_id
+            ]
+            if not flags:
+                return None
+            return all(flags)
+
+        def _ensure_node(nid: Any, pt: Point) -> None:
+            if nid in graph:
+                return
+            if nid in exceptional_by_node_id:
+                from fis.dropins.exceptional_structures import (
+                    exceptional_structure_node_properties,
+                )
+
+                props = exceptional_structure_node_properties(
+                    exceptional_by_node_id[nid]
+                )
+                graph.add_node(nid, **props, geometry=pt, geometry_wkt=pt.wkt)
+                return
+            graph.add_node(
+                nid,
+                id=nid,
+                node_id=nid,
+                node_type="junction",
+                feature_type="node",
+                geometry=pt,
+                geometry_wkt=pt.wkt,
+            )
+
         def _connect_gap(node_a: Any, node_b: Any) -> None:
             if node_a == node_b or graph.has_edge(node_a, node_b):
                 return
@@ -673,6 +714,9 @@ def splice_graph_with_dropins(
             gap_attrs["geometry_wkt"] = gap_line.wkt
             gap_attrs["length_m"] = geod.geometry_length(gap_line)
             gap_attrs["segment_type"] = "approach_or_exit"
+            exc_nav = _exceptional_navigable_for_pair(node_a, node_b)
+            if exc_nav is not None:
+                gap_attrs["navigable"] = exc_nav
             graph.add_edge(node_a, node_b, **gap_attrs)
 
         prev_target_node = u
@@ -691,26 +735,11 @@ def splice_graph_with_dropins(
             seg_attrs["segment_type"] = (
                 "clear" if is_start_junc and is_end_junc else "approach_or_exit"
             )
-            if source_node not in graph:
-                graph.add_node(
-                    source_node,
-                    id=source_node,
-                    node_id=source_node,
-                    node_type="junction",
-                    feature_type="node",
-                    geometry=Point(seg_4326.coords[0]),
-                    geometry_wkt=Point(seg_4326.coords[0]).wkt,
-                )
-            if target_node not in graph:
-                graph.add_node(
-                    target_node,
-                    id=target_node,
-                    node_id=target_node,
-                    node_type="junction",
-                    feature_type="node",
-                    geometry=Point(seg_4326.coords[-1]),
-                    geometry_wkt=Point(seg_4326.coords[-1]).wkt,
-                )
+            exc_nav = _exceptional_navigable_for_pair(source_node, target_node)
+            if exc_nav is not None:
+                seg_attrs["navigable"] = exc_nav
+            _ensure_node(source_node, Point(seg_4326.coords[0]))
+            _ensure_node(target_node, Point(seg_4326.coords[-1]))
             _connect_gap(prev_target_node, source_node)
             graph.add_edge(source_node, target_node, **seg_attrs)
             prev_target_node = target_node
@@ -891,6 +920,13 @@ def _slice_section_with_dropins(
         return
     segments = splicer.splice(cuts)
 
+    exceptional_by_node_id = {
+        f"exceptional_structure_{utils.stringify_id(d['obj'].get('id', d['obj'].get('Id')))}": d[
+            "obj"
+        ]
+        for d in original_dropins_on_sec
+        if d.get("type") == "exceptional"
+    }
     for i, segment in enumerate(segments):
         seg_4326 = (
             gpd.GeoSeries([segment.geometry], crs=projected_crs)
@@ -904,23 +940,32 @@ def _slice_section_with_dropins(
             segment, sec.get("EndJunctionId"), original_dropins_on_sec, seg_4326
         )
 
+        seg_props = {
+            "id": f"fairway_segment_section_{utils.stringify_id(sec['id'])}_{i}",
+            "feature_type": "fairway_segment",
+            "segment_type": "clear"
+            if is_start_junc and is_end_junc
+            else "approach_or_exit",
+            "section_id": utils.stringify_id(sec["id"]),
+            "fairway_id": utils.stringify_id(sec.get("fairway_id")),
+            "name": sec.get("Name", sec.get("FairwayName")),
+            "source_node": source_node,
+            "target_node": target_node,
+            "length_m": geod.geometry_length(seg_4326),
+        }
+        exc_flags = [
+            bool(exceptional_by_node_id[n].get("navigable", False))
+            for n in (source_node, target_node)
+            if n in exceptional_by_node_id
+        ]
+        if exc_flags:
+            seg_props["navigable"] = all(exc_flags)
+
         all_features.append(
             {
                 "type": "Feature",
                 "geometry": mapping(seg_4326),
-                "properties": {
-                    "id": f"fairway_segment_section_{utils.stringify_id(sec['id'])}_{i}",
-                    "feature_type": "fairway_segment",
-                    "segment_type": "clear"
-                    if is_start_junc and is_end_junc
-                    else "approach_or_exit",
-                    "section_id": utils.stringify_id(sec["id"]),
-                    "fairway_id": utils.stringify_id(sec.get("fairway_id")),
-                    "name": sec.get("Name", sec.get("FairwayName")),
-                    "source_node": source_node,
-                    "target_node": target_node,
-                    "length_m": geod.geometry_length(seg_4326),
-                },
+                "properties": seg_props,
             }
         )
         _yield_junction_nodes(
@@ -950,6 +995,15 @@ def _determine_source_node(
                 "connection_geometry",
                 Point(seg_4326.coords[0]).wkt,
             )
+        elif dtype == "exceptional":
+            node = f"exceptional_structure_{did}"
+            _assign_geom_wkt(
+                dropins,
+                dtype,
+                did,
+                "connection_geometry",
+                Point(seg_4326.coords[0]).wkt,
+            )
         else:
             node = f"{dtype}_{did}_merge"
             _assign_geom_wkt(dropins, dtype, did, "geometry_after_wkt", seg_4326.wkt)
@@ -967,6 +1021,15 @@ def _determine_target_node(
         did = utils.stringify_id(did)
         if dtype in ("terminal", "berth", "harbour"):
             node = f"{dtype}_{did}_connection"
+            _assign_geom_wkt(
+                dropins,
+                dtype,
+                did,
+                "connection_geometry",
+                Point(seg_4326.coords[-1]).wkt,
+            )
+        elif dtype == "exceptional":
+            node = f"exceptional_structure_{did}"
             _assign_geom_wkt(
                 dropins,
                 dtype,
@@ -1063,7 +1126,7 @@ def _generate_structure_cuts(
                     if mode == "simplified"
                     else (max_len / 2.0) + settings.DETAILED_LOCK_SPLICING_BUFFER_M
                 )
-        elif dropin["type"] in ("terminal", "berth", "harbour"):
+        elif dropin["type"] in ("terminal", "berth", "harbour", "exceptional"):
             buffer_dist = 0.0
         else:
             buffer_dist = settings.BRIDGE_SPLICING_BUFFER_M

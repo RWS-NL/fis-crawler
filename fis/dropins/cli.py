@@ -121,6 +121,11 @@ def integrate(
     help="Include harbours (vinharbour, with UN/LOCODEs) as leaf nodes and access edges (default: enabled for source='fis').",
 )
 @click.option(
+    "--include-exceptional-structures/--no-exceptional-structures",
+    default=True,
+    help="Include exceptional navigational structures (STW weirs) as non-navigable barrier nodes by default (default: enabled for source='fis').",
+)
+@click.option(
     "--source",
     type=click.Choice(["fis", "euris"]),
     default="fis",
@@ -146,6 +151,7 @@ def schematize(
     mode,
     include_berths,
     include_harbours,
+    include_exceptional_structures,
     source,
     base_graph,
     integrated_json,
@@ -163,6 +169,7 @@ def schematize(
     from fis.dropins.euris_io import load_dropins_with_explicit_linking
 
     harbours = []
+    exceptional_structures = []
     if source == "euris":
         (
             lock_complexes,
@@ -213,6 +220,14 @@ def schematize(
             from fis.dropins.harbours import load_harbour_dropins
 
             harbours = load_harbour_dropins(export_dir, sections, bbox=bbox_tuple)
+        if include_exceptional_structures:
+            from fis.dropins.exceptional_structures import (
+                load_exceptional_structure_dropins,
+            )
+
+            exceptional_structures = load_exceptional_structure_dropins(
+                export_dir, sections, bbox=bbox_tuple
+            )
 
     loaded_base_graph = None
     if base_graph is not None:
@@ -234,4 +249,6 @@ def schematize(
         harbours=harbours,
         include_harbours=include_harbours,
         base_graph=loaded_base_graph,
+        exceptional_structures=exceptional_structures,
+        include_exceptional_structures=include_exceptional_structures,
     )

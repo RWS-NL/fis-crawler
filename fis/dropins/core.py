@@ -15,6 +15,9 @@ from fis.dropins.graph import generate_simplified_passages
 from fis.dropins.terminals import generate_terminal_graph_features
 from fis.dropins.berths import generate_berth_graph_features
 from fis.dropins.harbours import generate_harbour_graph_features
+from fis.dropins.exceptional_structures import (
+    generate_exceptional_structure_graph_features,
+)
 from fis.lock.graph import build_graph_features as lock_graph_features
 from fis.bridge.graph import (
     _build_opening_features,
@@ -39,6 +42,8 @@ def build_integrated_dropins_graph(
     harbours: List[Dict] = None,
     include_harbours=True,
     base_graph: Any = None,
+    exceptional_structures: List[Dict] = None,
+    include_exceptional_structures=True,
 ):
     """
     Main orchestrator to build the completely integrated Drop-ins graph.
@@ -46,6 +51,11 @@ def build_integrated_dropins_graph(
     enriched/merged graph instead of rebuilding fairway segments from raw sections.
     """
     active_harbours = harbours if (include_harbours and harbours) else []
+    active_exceptional_structures = (
+        exceptional_structures
+        if (include_exceptional_structures and exceptional_structures)
+        else []
+    )
     if base_graph is not None and active_harbours:
         existing_harbour_ids = {
             utils.stringify_id(d.get("harbour_id") or str(n).split("harbour_")[-1])
@@ -87,6 +97,7 @@ def build_integrated_dropins_graph(
             terminals,
             berths if include_berths else [],
             active_harbours,
+            active_exceptional_structures,
         )
         spliced_graph = splice_graph_with_dropins(
             domain_graph, point_dropins_by_section, embedded_bridges, mode=mode
@@ -102,6 +113,7 @@ def build_integrated_dropins_graph(
             terminals,
             berths if include_berths else [],
             active_harbours,
+            active_exceptional_structures,
         )
         all_features = splice_fairways(
             sections, dropins_by_section, embedded_bridges, mode=mode
@@ -169,6 +181,12 @@ def build_integrated_dropins_graph(
         logger.info("Generating harbour nodes and access edges...")
         all_features.extend(generate_harbour_graph_features(active_harbours))
 
+    if active_exceptional_structures:
+        logger.info("Generating exceptional structure nodes...")
+        all_features.extend(
+            generate_exceptional_structure_graph_features(active_exceptional_structures)
+        )
+
     logger.info(
         "Generating simplified passage edges for standalone/simplified structures..."
     )
@@ -223,6 +241,7 @@ def build_integrated_dropins_graph(
             berths if include_berths else [],
             output_dir,
             harbours=active_harbours,
+            exceptional_structures=active_exceptional_structures,
         )
     else:
         export_graph(
@@ -233,6 +252,7 @@ def build_integrated_dropins_graph(
             berths if include_berths else [],
             output_dir,
             harbours=active_harbours,
+            exceptional_structures=active_exceptional_structures,
         )
     logger.info("Done! Exported integrated dropins graph to %s", output_dir)
 
@@ -275,6 +295,7 @@ def _map_dropins_to_sections(
     terminals: List[Dict],
     berths: List[Dict] = None,
     harbours: List[Dict] = None,
+    exceptional_structures: List[Dict] = None,
 ) -> Dict[Any, List[Dict]]:
     """
     Creates a reverse mapping of fairway section ID to all drop-ins (locks/bridges/terminals/berths/harbours)
@@ -319,6 +340,18 @@ def _map_dropins_to_sections(
                 )
             dropins_by_section.setdefault(sid, []).append(
                 {"type": "harbour", "obj": harbour}
+            )
+    if exceptional_structures:
+        for struct in exceptional_structures:
+            sid = utils.stringify_id(
+                struct.get("section_id", struct.get("FairwaySectionId"))
+            )
+            if not sid:
+                raise ValueError(
+                    f"Exceptional structure {struct.get('id', struct.get('Id'))} has no FairwaySectionId and cannot be spliced."
+                )
+            dropins_by_section.setdefault(sid, []).append(
+                {"type": "exceptional", "obj": struct}
             )
 
     return dropins_by_section
