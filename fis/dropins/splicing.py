@@ -9,8 +9,9 @@ from shapely.ops import substring
 from tqdm import tqdm
 from pyproj import Geod, Transformer
 
-from fis.splicer import FairwaySplicer, StructureCut
 from fis import settings, utils
+from fis.dropins.exceptional_structures import exceptional_structure_node_properties
+from fis.splicer import FairwaySplicer, StructureCut
 
 logger = logging.getLogger(__name__)
 geod = Geod(ellps="WGS84")
@@ -682,10 +683,6 @@ def splice_graph_with_dropins(
             if nid in graph:
                 return
             if nid in exceptional_by_node_id:
-                from fis.dropins.exceptional_structures import (
-                    exceptional_structure_node_properties,
-                )
-
                 props = exceptional_structure_node_properties(
                     exceptional_by_node_id[nid]
                 )

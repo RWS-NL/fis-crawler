@@ -5,6 +5,7 @@ import logging
 
 from fis import utils
 from fis.dropins.core import build_integrated_dropins_graph
+from fis.dropins.exceptional_structures import load_exceptional_structure_dropins
 from fis.dropins.integrate import integrate_complexes
 
 logger = logging.getLogger(__name__)
@@ -221,10 +222,6 @@ def schematize(
 
             harbours = load_harbour_dropins(export_dir, sections, bbox=bbox_tuple)
         if include_exceptional_structures:
-            from fis.dropins.exceptional_structures import (
-                load_exceptional_structure_dropins,
-            )
-
             exceptional_structures = load_exceptional_structure_dropins(
                 export_dir, sections, bbox=bbox_tuple
             )

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import geopandas as gpd
 import pandas as pd
 from shapely import STRtree, wkt
-from shapely.geometry import Point, mapping
+from shapely.geometry import Point, box, mapping
 
 from fis import settings, utils
 from fis.lock.core import _read_geo_or_parquet
@@ -126,9 +126,7 @@ def load_exceptional_structure_dropins(
     overrides = load_exceptional_structure_overrides(mappings_path=mappings_path)
 
     if bbox is not None:
-        import shapely.geometry
-
-        bbox_poly = shapely.geometry.box(*bbox)
+        bbox_poly = box(*bbox)
         geom_series = gpd.GeoSeries(gdf["geometry"], crs="EPSG:4326")
         gdf = gdf[geom_series.intersects(bbox_poly)].copy()
         if gdf.empty:

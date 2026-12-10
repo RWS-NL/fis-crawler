@@ -51,6 +51,8 @@ def build_integrated_dropins_graph(
     enriched/merged graph instead of rebuilding fairway segments from raw sections.
     """
     active_harbours = harbours if (include_harbours and harbours) else []
+    # Callers may pass pre-loaded structures even when --no-exceptional-structures is set;
+    # gate on include_exceptional_structures so both CLI flags and direct API calls respect it.
     active_exceptional_structures = (
         exceptional_structures
         if (include_exceptional_structures and exceptional_structures)
@@ -341,17 +343,16 @@ def _map_dropins_to_sections(
             dropins_by_section.setdefault(sid, []).append(
                 {"type": "harbour", "obj": harbour}
             )
-    if exceptional_structures:
-        for struct in exceptional_structures:
-            sid = utils.stringify_id(
-                struct.get("section_id", struct.get("FairwaySectionId"))
+    for struct in exceptional_structures or []:
+        sid = utils.stringify_id(
+            struct.get("section_id", struct.get("FairwaySectionId"))
+        )
+        if not sid:
+            raise ValueError(
+                f"Exceptional structure {struct.get('id', struct.get('Id'))} has no FairwaySectionId and cannot be spliced."
             )
-            if not sid:
-                raise ValueError(
-                    f"Exceptional structure {struct.get('id', struct.get('Id'))} has no FairwaySectionId and cannot be spliced."
-                )
-            dropins_by_section.setdefault(sid, []).append(
-                {"type": "exceptional", "obj": struct}
-            )
+        dropins_by_section.setdefault(sid, []).append(
+            {"type": "exceptional", "obj": struct}
+        )
 
     return dropins_by_section
