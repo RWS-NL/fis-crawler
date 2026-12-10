@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import pathlib
-import tomllib
 from typing import Any, Dict, List, Optional, Tuple
 
 import geopandas as gpd
@@ -21,15 +20,9 @@ _DEFAULT_EXCEPTIONAL_TYPE = "STW"
 _DEFAULT_MAX_SNAP_DISTANCE_M = 500.0
 
 
-def load_exceptional_structure_overrides(
-    mappings_path: Optional[pathlib.Path] = None,
-) -> Dict[str, Dict[str, Any]]:
+def load_exceptional_structure_overrides() -> Dict[str, Dict[str, Any]]:
     """Load ``[exceptional_navigational_structures]`` from ``config/lock_bridge_mappings.toml``."""
-    if mappings_path is None:
-        data = utils.load_lock_bridge_mappings()
-    else:
-        with open(mappings_path, "rb") as f:
-            data = tomllib.load(f)
+    data = utils.load_lock_bridge_mappings()
     raw = data.get("exceptional_navigational_structures", {})
     overrides = {str(k): dict(v) for k, v in raw.items()}
     return overrides
@@ -98,8 +91,6 @@ def load_exceptional_structure_dropins(
     export_dir: pathlib.Path,
     sections: pd.DataFrame,
     bbox: Optional[Tuple[float, float, float, float]] = None,
-    mappings_path: Optional[pathlib.Path] = None,
-    max_snap_distance_m: float = _DEFAULT_MAX_SNAP_DISTANCE_M,
 ) -> List[Dict[str, Any]]:
     """Load exceptional structures (``STW`` by default) and snap to fairway sections.
 
@@ -112,7 +103,7 @@ def load_exceptional_structure_dropins(
     if gdf is None or gdf.empty:
         return []
 
-    overrides = load_exceptional_structure_overrides(mappings_path=mappings_path)
+    overrides = load_exceptional_structure_overrides()
 
     if bbox is not None:
         bbox_poly = box(*bbox)
@@ -161,7 +152,7 @@ def load_exceptional_structure_dropins(
             )
             nearest_idx = int(tree.nearest(pt_rd))
             dist_m = float(pt_rd.distance(sec_geoms_rd[nearest_idx]))
-            if dist_m <= max_snap_distance_m:
+            if dist_m <= _DEFAULT_MAX_SNAP_DISTANCE_M:
                 matched_sec_id = sec_ids[nearest_idx]
                 match_method = "spatial_nearest"
                 snap_distance_m = dist_m
@@ -171,7 +162,7 @@ def load_exceptional_structure_dropins(
                 "Exceptional structure %s (%s) could not be matched to any fairway section within %.1fm.",
                 esid,
                 row.get("Name", row.get("name")),
-                max_snap_distance_m,
+                _DEFAULT_MAX_SNAP_DISTANCE_M,
             )
             continue
 

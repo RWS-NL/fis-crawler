@@ -8,6 +8,7 @@ import networkx as nx
 import pandas as pd
 from shapely.geometry import LineString, Point
 
+from fis import utils
 from fis.dropins.core import build_integrated_dropins_graph
 from fis.dropins.exceptional_structures import load_exceptional_structure_dropins
 
@@ -98,6 +99,7 @@ def test_load_exceptional_structures_filters_stw_and_snaps_nearest(
 
 def test_load_exceptional_structures_respects_toml_navigable_override(
     tmp_path: pathlib.Path,
+    monkeypatch,
 ) -> None:
     sections = _write_test_export(
         tmp_path,
@@ -113,15 +115,15 @@ def test_load_exceptional_structures_respects_toml_navigable_override(
             }
         ],
     )
-    toml_path = tmp_path / "mappings.toml"
-    toml_path.write_text(
-        '[exceptional_navigational_structures]\n"20192387" = { navigable = true }\n',
-        encoding="utf-8",
+    monkeypatch.setattr(
+        utils,
+        "load_lock_bridge_mappings",
+        lambda: {
+            "exceptional_navigational_structures": {"20192387": {"navigable": True}}
+        },
     )
 
-    structures = load_exceptional_structure_dropins(
-        tmp_path, sections, mappings_path=toml_path
-    )
+    structures = load_exceptional_structure_dropins(tmp_path, sections)
     assert len(structures) == 1
     assert structures[0]["navigable"] is True
 
