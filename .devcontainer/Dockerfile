@@ -18,6 +18,13 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# Install GitLab CLI (glab) from official releases
+ARG GLAB_VERSION=1.138.0
+RUN ARCH="$(dpkg --print-architecture)" \
+    && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${ARCH}.deb" -o /tmp/glab.deb \
+    && dpkg -i /tmp/glab.deb \
+    && rm -f /tmp/glab.deb
+
 # Set uv environment defaults for containers
 ENV UV_LINK_MODE=copy
 ENV UV_COMPILE_BYTECODE=1
