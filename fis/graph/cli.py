@@ -498,6 +498,7 @@ def validate(
     validator.check_harbours()
     validator.check_edge_keys()
     validator.check_structure_lookup()
+    validator.check_data_quality()
 
     # Generate report
     report = validator.generate_markdown_report()
