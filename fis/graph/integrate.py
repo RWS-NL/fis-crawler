@@ -93,41 +93,132 @@ def load_border_nodes(export_dir: pathlib.Path) -> gpd.GeoDataFrame:
     return border_nodes
 
 
+def _resolve_fis_node(fis_graph: nx.Graph, raw_fis_node: object) -> object:
+    """Resolve a configured FIS node ID (int or str) against `fis_graph.nodes`."""
+    if raw_fis_node in fis_graph:
+        return raw_fis_node
+    as_str = str(raw_fis_node)
+    if as_str in fis_graph:
+        return as_str
+    try:
+        as_int = int(as_str)
+    except ValueError as exc:
+        raise ValueError(
+            f"Curated FIS border node {raw_fis_node!r} not found in FIS graph"
+        ) from exc
+    if as_int in fis_graph:
+        return as_int
+    raise ValueError(f"Curated FIS border node {raw_fis_node!r} not found in FIS graph")
+
+
+def _build_curated_connections(
+    fis_graph: nx.Graph,
+    euris_graph: nx.Graph,
+    curated_entries: list[dict],
+) -> tuple[list[dict], set[str]]:
+    """Build border connection dicts from curated `schema.toml` entries."""
+    from ..lock.utils import project_geometry
+
+    connections: list[dict] = []
+    handled_foreign: set[str] = set()
+
+    for entry in curated_entries:
+        foreign_node = str(entry["foreign_node"])
+        if foreign_node not in euris_graph:
+            raise ValueError(
+                f"Curated EURIS border node {foreign_node!r} not found in EURIS graph"
+            )
+        fis_node = _resolve_fis_node(fis_graph, entry["fis_node"])
+        bridgehead = entry.get("bridgehead_node")
+
+        edge_attrs: dict = {}
+        if bridgehead and euris_graph.has_edge(foreign_node, bridgehead):
+            edge_attrs = euris_graph.edges[foreign_node, bridgehead].copy()
+
+        fis_pt = _extract_node_point(fis_graph.nodes[fis_node])
+        ref_node = (
+            bridgehead if bridgehead and bridgehead in euris_graph else foreign_node
+        )
+        euris_pt = _extract_node_point(euris_graph.nodes[ref_node])
+        distance = 0.0
+        if fis_pt is not None and euris_pt is not None:
+            p1 = project_geometry(fis_pt, "EPSG:4326", "EPSG:32631")
+            p2 = project_geometry(euris_pt, "EPSG:4326", "EPSG:32631")
+            distance = float(p1.distance(p2))
+
+        connections.append(
+            {
+                "foreign_node": foreign_node,
+                "foreign_cc": euris_graph.nodes[foreign_node].get("countrycode"),
+                "bridgehead_node": bridgehead,
+                "fis_node": fis_node,
+                "distance": distance,
+                "type": "curated",
+                "edge_attrs": edge_attrs,
+            }
+        )
+        handled_foreign.add(foreign_node)
+
+    result = (connections, handled_foreign)
+    return result
+
+
 def find_geometric_border_connections(
     fis_graph: nx.Graph,
     euris_graph: nx.Graph,
     distance_threshold: float = 100.0,
+    curated_connections: list[dict] | None = None,
+    warning_distance_m: float = 50.0,
 ) -> List[Dict]:
-    """Find border connections using geometric proximity of EURIS-NL nodes.
+    """Find border connections using curated overrides first, then geometric proximity.
 
     Strategy:
-    1. Find EURIS edges crossing into Netherlands (Non-NL <-> NL).
-    2. The NL-side node in EURIS is treated as a "bridgehead".
-    3. Match this bridgehead geometrically to the nearest FIS node.
-    4. If distance < threshold, create a link between the Foreign EURIS node and the FIS node.
+    1. Apply curated border connections from ``config/schema.toml`` (if any).
+    2. Find remaining EURIS edges crossing into Netherlands (Non-NL <-> NL).
+    3. The NL-side node in EURIS is treated as a "bridgehead".
+    4. Match this bridgehead geometrically to the nearest FIS node.
+    5. If distance < threshold, create a link between the Foreign EURIS node and the FIS node.
 
     Args:
         fis_graph: FIS network.
         euris_graph: EURIS network.
         distance_threshold: Max distance in meters for a valid match.
+        curated_connections: Optional list of curated border connection dicts with
+            ``foreign_node`` and ``fis_node`` keys. Defaults to
+            ``[integrate.border_connections]`` in ``config/schema.toml``.
+        warning_distance_m: Log a warning for geometric matches exceeding this gap.
 
     Returns:
         List of connection dicts:
         {
             'foreign_node': str, (EURIS node ID)
             'foreign_cc': str, (Country code)
-            'bridgehead_node': str, (EURIS-NL node ID)
-            'fis_node': int, (FIS node ID)
+            'bridgehead_node': str | None, (EURIS-NL node ID)
+            'fis_node': int | str, (FIS node ID)
             'distance': float, (Meters)
-            'type': 'geometric'
+            'type': 'curated' | 'geometric'
         }
     """
+    if curated_connections is None:
+        from fis.utils import load_schema
+
+        integrate_cfg = load_schema().get("integrate", {})
+        curated_connections = integrate_cfg.get("border_connections", [])
+        warning_distance_m = float(
+            integrate_cfg.get("border_warning_distance_m", warning_distance_m)
+        )
+
+    connections, handled_foreign = _build_curated_connections(
+        fis_graph, euris_graph, curated_connections
+    )
+    if connections:
+        logger.info("Applied %d curated border connections", len(connections))
 
     # 1. Prepare FIS nodes spatial index
     fis_gdf = _build_fis_nodes_gdf(fis_graph)
     if fis_gdf is None:
         logger.warning("No valid geometry found in FIS graph nodes")
-        return []
+        return connections
 
     # 2. Find bridgehead nodes in EURIS
     border_edges = []
@@ -140,11 +231,13 @@ def find_geometric_border_connections(
         # Check for Non-NL <-> NL crossing
         # We only care about edges entering the NL network
         if u_cc == "NL" and v_cc and v_cc != "NL":
-            border_edges.append((v, u, v_cc))  # Foreign -> Bridgehead
-            bridgeheads.add(u)
+            if v not in handled_foreign:
+                border_edges.append((v, u, v_cc))  # Foreign -> Bridgehead
+                bridgeheads.add(u)
         elif v_cc == "NL" and u_cc and u_cc != "NL":
-            border_edges.append((u, v, u_cc))  # Foreign -> Bridgehead
-            bridgeheads.add(v)
+            if u not in handled_foreign:
+                border_edges.append((u, v, u_cc))  # Foreign -> Bridgehead
+                bridgeheads.add(v)
 
     logger.info(
         "Found %d EURIS cross-border edges with %d unique NL bridgeheads",
@@ -164,15 +257,30 @@ def find_geometric_border_connections(
                     "fis_node": fis_node_id,
                     "distance": min_dist,
                 }
-                logger.debug(
-                    "Matched %s -> FIS:%s (%.1fm)",
+                if min_dist > warning_distance_m:
+                    logger.warning(
+                        "Large geometric border gap: %s -> FIS:%s (%.1fm); consider pinning in config/schema.toml",
+                        bh,
+                        fis_node_id,
+                        min_dist,
+                    )
+                else:
+                    logger.debug(
+                        "Matched %s -> FIS:%s (%.1fm)",
+                        bh,
+                        matches[bh]["fis_node"],
+                        min_dist,
+                    )
+            else:
+                logger.warning(
+                    "Unmatched EURIS border bridgehead %s: nearest FIS node %s is %.1fm away (>= %.1fm)",
                     bh,
-                    matches[bh]["fis_node"],
+                    fis_node_id,
                     min_dist,
+                    distance_threshold,
                 )
 
     # 4. Create connections
-    connections = []
     for foreign, bridgehead, cc in border_edges:
         if bridgehead in matches:
             m = matches[bridgehead]
@@ -196,7 +304,7 @@ def find_geometric_border_connections(
                 }
             )
 
-    logger.info("Established %d geometric border connections", len(connections))
+    logger.info("Established %d border connections", len(connections))
     return connections
 
 

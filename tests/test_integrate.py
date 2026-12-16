@@ -202,3 +202,33 @@ def test_merge_graphs_preserves_harbour_discrepancies(fis_graph, euris_graph):
     result = GraphValidator(merged).check_harbours()
     assert len(result["discrepancies"]) == 1
     assert result["discrepancies"][0]["harbour_id"] == "99"
+
+
+def test_curated_border_connections_override_geometric(fis_graph, euris_graph):
+    """Curated border connections take precedence over geometric matching."""
+    curated = [
+        {
+            "foreign_node": "DE_1",
+            "fis_node": "1002",
+            "bridgehead_node": "NL_1",
+        }
+    ]
+    connections = find_geometric_border_connections(
+        fis_graph, euris_graph, distance_threshold=500, curated_connections=curated
+    )
+    assert len(connections) == 1
+    conn = connections[0]
+    assert conn["foreign_node"] == "DE_1"
+    assert conn["fis_node"] == 1002
+    assert conn["type"] == "curated"
+    assert conn["bridgehead_node"] == "NL_1"
+
+
+def test_curated_border_connections_fail_fast_on_missing_node(fis_graph, euris_graph):
+    """Missing curated border nodes raise ValueError immediately."""
+    with pytest.raises(ValueError, match="999999"):
+        find_geometric_border_connections(
+            fis_graph,
+            euris_graph,
+            curated_connections=[{"foreign_node": "DE_1", "fis_node": "999999"}],
+        )

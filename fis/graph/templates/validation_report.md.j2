@@ -197,7 +197,63 @@ Harbours hang beside the fairway as leaves: one `harbour_access` edge of at leas
 {% endif %}
 {% endif %}
 
-## 10. Suggested Improvements
+## 10. Source Data Quality (EURIS & FIS)
+{% if data_quality %}
+- **Status**: {% if data_quality.status == "PASS" %}✅{% else %}⚠️{% endif %} {{ data_quality.status }}
+
+### Graph Checks
+- **Edges Without Geometry**: {{ data_quality.graph.missing_geometry_count }}
+- **Edges Missing `cemt_class`**: {{ data_quality.graph.missing_cemt_count }}
+- **Edges With Disconnected Endpoint Geometry (>10 m)**: {{ data_quality.graph.disconnected_geometry_count }}
+- **Unrealistic Lock Dimensions (>1000 m)**: {{ data_quality.graph.unrealistic_lock_count }}
+
+{% if data_quality.graph.missing_geometry_examples %}
+#### Edges Without Geometry (Top 20)
+| Edge ID | Source | Target | Data Source |
+|---------|--------|--------|-------------|
+{% for e in data_quality.graph.missing_geometry_examples %}
+| {{ e.id }} | {{ e.u }} | {{ e.v }} | {{ e.data_source }} |
+{% endfor %}
+{% endif %}
+
+{% if data_quality.graph.disconnected_geometry_examples %}
+#### Disconnected Endpoint Geometries (Top 20)
+| Edge ID | Data Source | Endpoint Gap (m) |
+|---------|-------------|------------------|
+{% for e in data_quality.graph.disconnected_geometry_examples %}
+| {{ e.id }} | {{ e.data_source }} | {{ "%.1f"|format(e.gap_m) }} |
+{% endfor %}
+{% endif %}
+
+### EURIS Raw Export Checks
+{% if data_quality.euris_export.status == "SKIPPED" %}
+- **Status**: SKIPPED ({{ data_quality.euris_export.reason }})
+{% else %}
+- **Unrealistic Lock Chambers (>1000 m)**: {{ data_quality.euris_export.unrealistic_lock_count }}
+- **Berths Without Geometry**: {{ data_quality.euris_export.berths_without_geometry_count }} / {{ data_quality.euris_export.berths_total_count }}
+- **Terminals/Berths >1000 m From Referenced `sectionref`**: {{ data_quality.euris_export.distant_sectionref_count }}
+
+{% if data_quality.euris_export.unrealistic_lock_examples %}
+#### Unrealistic Lock Chambers (Top 20)
+| Object Code | Name | Length (m) |
+|-------------|------|------------|
+{% for l in data_quality.euris_export.unrealistic_lock_examples %}
+| {{ l.objectcode }} | {{ l.objectname }} | {{ "%.1f"|format(l.length_m) }} |
+{% endfor %}
+{% endif %}
+
+{% if data_quality.euris_export.distant_sectionref_examples %}
+#### Distant `sectionref` References (Top 20)
+| Kind | Name | `sectionref` | Distance (m) |
+|------|------|--------------|--------------|
+{% for r in data_quality.euris_export.distant_sectionref_examples %}
+| {{ r.kind }} | {{ r.name }} | {{ r.sectionref }} | {{ "%.1f"|format(r.distance_m) }} |
+{% endfor %}
+{% endif %}
+{% endif %}
+{% endif %}
+
+## 11. Suggested Improvements
 - **Attribute Cleanup**: Investigate attributes with high missing/null counts (>50%) and determine if they are required or can be dropped.
 - **Graph Connectivity**: There are multiple disjoint subgraphs. Investigate whether the top 2-10 subgraphs are legitimately disconnected waterways or missing logical connections.
 - **Legacy Attributes**: If non-standard legacy attributes are flagged, ensure they are added to `schema.toml` `attributes.edges` or `attributes.nodes` to map to canonical names.

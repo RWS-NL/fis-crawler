@@ -63,6 +63,7 @@ class GraphValidator:
             "harbours": {},
             "edge_keys": {},
             "structure_lookup": {},
+            "data_quality": {},
         }
 
     def check_edge_geometry(self) -> Dict[str, Any]:
@@ -600,6 +601,48 @@ class GraphValidator:
         self.results["structure_lookup"] = res
         return res
 
+    def check_data_quality(
+        self, euris_export_dir: Optional[pathlib.Path] = None
+    ) -> Dict[str, Any]:
+        """Check graph and optional EURIS export data quality issues (issue #240)."""
+        logger.info("Checking graph and export data quality...")
+        graph_issues = _inspect_graph_data_quality(self.graph)
+
+        export_dir = (
+            euris_export_dir
+            if euris_export_dir is not None
+            else pathlib.Path("output/euris-export")
+        )
+        if export_dir.exists():
+            export_issues = _inspect_euris_export_quality(export_dir)
+        else:
+            export_issues = {
+                "status": "SKIPPED",
+                "reason": f"EURIS export directory not found: {export_dir}",
+            }
+
+        has_warnings = bool(
+            graph_issues["missing_geometry_count"]
+            or graph_issues["missing_cemt_count"]
+            or graph_issues["disconnected_geometry_count"]
+            or graph_issues["unrealistic_lock_count"]
+            or (
+                export_issues.get("status") != "SKIPPED"
+                and (
+                    export_issues["unrealistic_lock_count"]
+                    or export_issues["berths_without_geometry_count"]
+                    or export_issues["distant_sectionref_count"]
+                )
+            )
+        )
+        res = {
+            "status": "WARNING" if has_warnings else "PASS",
+            "graph": graph_issues,
+            "euris_export": export_issues,
+        }
+        self.results["data_quality"] = res
+        return res
+
     def generate_markdown_report(self) -> str:
         """Generate a Markdown report from results using Jinja2 template."""
         stats = self.results["statistics"]
@@ -611,6 +654,7 @@ class GraphValidator:
         harbours = self.results.get("harbours", {})
         edge_keys = self.results.get("edge_keys", {})
         structure_lookup = self.results.get("structure_lookup", {})
+        data_quality = self.results.get("data_quality", {})
 
         # Calculate sources for table
         sources = set(
@@ -637,5 +681,221 @@ class GraphValidator:
             harbours=harbours,
             edge_keys=edge_keys,
             structure_lookup=structure_lookup,
+            data_quality=data_quality,
             sources=list(sources),
         )
+
+
+def _is_missing_value(val: Any) -> bool:
+    """Return True when a scalar attribute is None, NaN, or empty string."""
+    if val is None:
+        return True
+    if isinstance(val, float) and val != val:
+        return True
+    text = str(val).strip().lower()
+    is_empty = text in ("", "nan", "none", "<na>")
+    return is_empty
+
+
+def _node_lon_lat(attrs: Dict[str, Any]) -> tuple[float, float] | None:
+    """Extract (lon, lat) from node Point geometry or x/y attributes."""
+    geom = attrs.get("geometry") or attrs.get("Geometry")
+    if geom is not None and not getattr(geom, "is_empty", False):
+        if hasattr(geom, "x") and hasattr(geom, "y"):
+            coords = (float(geom.x), float(geom.y))
+            return coords
+    if "x" in attrs and "y" in attrs:
+        coords = (float(attrs["x"]), float(attrs["y"]))
+        return coords
+    return None
+
+
+def _inspect_graph_data_quality(graph: nx.Graph) -> Dict[str, Any]:
+    """Inspect graph edges for missing geometry, missing CEMT, endpoint gaps, and lock outliers."""
+    from pyproj import Geod
+    from shapely import wkt
+    from shapely.geometry import LineString, shape
+
+    geod = Geod(ellps="WGS84")
+    missing_geometry: list[dict[str, Any]] = []
+    missing_cemt_by_source: dict[str, int] = {}
+    missing_cemt_examples: list[dict[str, Any]] = []
+    disconnected_geometry: list[dict[str, Any]] = []
+    unrealistic_locks: list[dict[str, Any]] = []
+
+    skip_cemt_segments = {"border_connection", "harbour_access"}
+
+    for u, v, d in graph.edges(data=True):
+        edge_id = d.get("id") or d.get("code") or d.get("fis_id") or f"{u}->{v}"
+        source = str(d.get("data_source") or "unknown")
+        seg_type = str(d.get("segment_type") or "")
+
+        geom = d.get("geometry")
+        line = None
+        if geom is None:
+            missing_geometry.append(
+                {"id": edge_id, "u": u, "v": v, "data_source": source}
+            )
+        else:
+            line = wkt.loads(geom) if isinstance(geom, str) else shape(geom)
+            if line.is_empty or not isinstance(line, LineString):
+                missing_geometry.append(
+                    {"id": edge_id, "u": u, "v": v, "data_source": source}
+                )
+                line = None
+
+        if seg_type not in skip_cemt_segments:
+            has_cemt = not _is_missing_value(
+                d.get("cemt_class")
+            ) or not _is_missing_value(d.get("cemt"))
+            if not has_cemt:
+                missing_cemt_by_source[source] = (
+                    missing_cemt_by_source.get(source, 0) + 1
+                )
+                if len(missing_cemt_examples) < 20:
+                    missing_cemt_examples.append(
+                        {"id": edge_id, "u": u, "v": v, "data_source": source}
+                    )
+
+        if line is not None and len(line.coords) >= 2:
+            u_pt = _node_lon_lat(graph.nodes[u])
+            v_pt = _node_lon_lat(graph.nodes[v])
+            if u_pt is not None and v_pt is not None:
+                p0 = line.coords[0][:2]
+                p1 = line.coords[-1][:2]
+                _, _, d_0u = geod.inv(p0[0], p0[1], u_pt[0], u_pt[1])
+                _, _, d_1v = geod.inv(p1[0], p1[1], v_pt[0], v_pt[1])
+                _, _, d_0v = geod.inv(p0[0], p0[1], v_pt[0], v_pt[1])
+                _, _, d_1u = geod.inv(p1[0], p1[1], u_pt[0], u_pt[1])
+                gap_m = min(max(d_0u, d_1v), max(d_0v, d_1u))
+                if gap_m > 10.0:
+                    disconnected_geometry.append(
+                        {
+                            "id": edge_id,
+                            "u": u,
+                            "v": v,
+                            "data_source": source,
+                            "gap_m": gap_m,
+                        }
+                    )
+
+        is_lock = d.get("structure_type") == "lock" or "chamber" in seg_type
+        if is_lock:
+            dim_len = d.get("dim_length") or d.get("length_m")
+            if not _is_missing_value(dim_len) and float(dim_len) > 1000.0:
+                unrealistic_locks.append(
+                    {
+                        "id": edge_id,
+                        "name": d.get("name", ""),
+                        "length_m": float(dim_len),
+                        "data_source": source,
+                    }
+                )
+
+    disconnected_geometry.sort(key=lambda x: x["gap_m"], reverse=True)
+    result = {
+        "missing_geometry_count": len(missing_geometry),
+        "missing_geometry_examples": missing_geometry[:20],
+        "missing_cemt_count": sum(missing_cemt_by_source.values()),
+        "missing_cemt_by_source": missing_cemt_by_source,
+        "missing_cemt_examples": missing_cemt_examples,
+        "disconnected_geometry_count": len(disconnected_geometry),
+        "disconnected_geometry_examples": disconnected_geometry[:20],
+        "unrealistic_lock_count": len(unrealistic_locks),
+        "unrealistic_lock_examples": unrealistic_locks[:20],
+    }
+    return result
+
+
+def _load_euris_dataset(export_dir: pathlib.Path, prefix: str):
+    """Load latest per-country EURIS GeoJSON files for a dataset prefix."""
+    import geopandas as gpd
+    import pandas as pd
+    from .euris import _latest_paths_by_country
+
+    paths = _latest_paths_by_country(
+        list(export_dir.glob(f"{prefix}_*.geojson")), prefix=prefix
+    )
+    if not paths:
+        return gpd.GeoDataFrame()
+    gdfs = [gpd.read_file(p) for p in paths]
+    combined = gpd.GeoDataFrame(pd.concat(gdfs, ignore_index=True))
+    return combined
+
+
+def _inspect_euris_export_quality(export_dir: pathlib.Path) -> Dict[str, Any]:
+    """Inspect raw EURIS GeoJSON exports for Orchamps-style lock outliers, null berths, and distant sectionrefs."""
+    import pandas as pd
+
+    chambers = _load_euris_dataset(export_dir, "LockChamber")
+    unrealistic_locks: list[dict[str, Any]] = []
+    if not chambers.empty:
+        len_cols = [c for c in ("mlengthcm", "avl_length") if c in chambers.columns]
+        for idx, row in chambers.iterrows():
+            for col in len_cols:
+                val = pd.to_numeric(row.get(col), errors="coerce")
+                if pd.notna(val) and (val == 999999 or val / 100.0 > 1000.0):
+                    unrealistic_locks.append(
+                        {
+                            "objectcode": row.get("objectcode", ""),
+                            "objectname": row.get("objectname", ""),
+                            "field": col,
+                            "length_m": float(val / 100.0),
+                        }
+                    )
+                    break
+
+    berths = _load_euris_dataset(export_dir, "Berth")
+    berths_no_geom_count = 0
+    if not berths.empty:
+        invalid_mask = berths.geometry.isna() | berths.geometry.is_empty
+        berths_no_geom_count = int(invalid_mask.sum())
+
+    sections = _load_euris_dataset(export_dir, "FairwaySection")
+    terminals = _load_euris_dataset(export_dir, "Terminal")
+    distant_refs: list[dict[str, Any]] = []
+    if not sections.empty and "code" in sections.columns:
+        sections_proj = sections.dropna(subset=["code"]).to_crs("EPSG:3035")
+        sections_proj = sections_proj[~sections_proj.geometry.isna()].drop_duplicates(
+            "code"
+        )
+        section_geom_map = sections_proj.set_index("code").geometry.to_dict()
+
+        for kind, gdf in [("Terminal", terminals), ("Berth", berths)]:
+            if gdf.empty or "sectionref" not in gdf.columns:
+                continue
+            valid = gdf[~gdf.geometry.isna() & ~gdf.geometry.is_empty].dropna(
+                subset=["sectionref"]
+            )
+            if valid.empty:
+                continue
+            valid_proj = valid.to_crs("EPSG:3035")
+            for _, row in valid_proj.iterrows():
+                ref = row["sectionref"]
+                sec_geom = section_geom_map.get(ref)
+                if sec_geom is None:
+                    continue
+                dist_m = float(row.geometry.distance(sec_geom))
+                if dist_m > 1000.0:
+                    distant_refs.append(
+                        {
+                            "kind": kind,
+                            "name": row.get("objectname")
+                            or row.get("objectcode")
+                            or "",
+                            "sectionref": ref,
+                            "distance_m": dist_m,
+                        }
+                    )
+
+    distant_refs.sort(key=lambda x: x["distance_m"], reverse=True)
+    result = {
+        "status": "OK",
+        "unrealistic_lock_count": len(unrealistic_locks),
+        "unrealistic_lock_examples": unrealistic_locks[:20],
+        "berths_without_geometry_count": berths_no_geom_count,
+        "berths_total_count": int(len(berths)) if not berths.empty else 0,
+        "distant_sectionref_count": len(distant_refs),
+        "distant_sectionref_examples": distant_refs[:20],
+    }
+    return result
