@@ -80,6 +80,9 @@ The processed 2024 dataset was verified against official macro-level statistics 
 ## 6. Traffic Assignment (Routing)
 The `fis ivs assign` command routes the partitioned IVS voyages onto the detailed waterway network, producing traffic-intensity and routed-path datasets. It takes **two graphs** as input — a detailed dropins graph (routing geometry) and a base merged graph.
 
+> **Design Note — Network Validation, Not Optimal Traffic Assignment:**
+> The intention of the assignment code in `fis.ivs.assign` is **not** to create an optimal macroscopic route-assignment algorithm (e.g., equilibrium or capacity-restrained assignment), but an algorithm that can be used to **validate the waterway network**. For that reason, edge weights are built from detailed, composable cost and soft-constraint penalty functions (`get_edge_weight_soft` combining `calc_travel_time`, `calc_lock_delay`, and `get_edge_constraints` across `lock`, `bridge`, `fairway`, `sea`, `cemt`, and `weir` penalty sources). Using soft penalties instead of hard exclusions allows routes to still complete while exposing exactly which network attributes, structure dimensions, or classifications caused a penalty or detour.
+
 Example invocation (route the 2025 voyages):
 
 ```bash
@@ -122,4 +125,86 @@ For all other locations, geocoding follows a three-tier hierarchy:
 1. **Direct Fairway Pinning:** Check `KEY_PORT_FAIRWAY_NODES`.
 2. **Network Attribute Matching:** Match exact UN/LOCODE or 5-character prefix against nodes tagged with `locode`, prioritizing `harbour` and `terminal` node types.
 3. **Spatial Reference Fallback:** Query a spatial KDTree against official Zenodo UN/LOCODE geocoded coordinates to locate the nearest waterway node.
+
+---
+
+## 7. Route Validation with `volgorde` (Waypoints)
+
+The `fis ivs validate` command (`fis.ivs.validate`) validates the waterway network against observed IVS *volgorde* (telpunt waypoint) passages. Rather than optimizing a traffic-assignment model, it routes each observed trip from its first observed telpunt (`telpunt 0`) to its last observed telpunt (`telpunt n`) using the **exact same** composable cost and soft-constraint functions as `fis ivs assign` (`get_edge_weight_soft` and `get_edge_constraints`), then checks whether the modelled path visits all observed intermediate waypoints in order.
+
+### Running Validation
+
+Validation requires three semicolon-delimited IVS CSV exports (`--reizen`, `--volgorde`, `--telpunten`) and a routable network graph (default: `output/fis-enriched/graph.pickle`):
+
+```bash
+uv run python -m fis.cli ivs validate \
+  --reizen reference/volgorde/IVS_Reizenbestand_2026.csv \
+  --volgorde reference/volgorde/IVS_Reizenbestand_2026_volgorde.csv \
+  --telpunten reference/volgorde/Telpunten_20260717.csv \
+  --graph output/fis-enriched/graph.pickle \
+  --output-dir output/ivs-validation
+```
+
+#### CLI Options and Defaults
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `--reizen` | _(required)_ | IVS reizenbestand CSV (trip metadata & `SK_CODE` vessel class) |
+| `--volgorde` | _(required)_ | IVS volgorde CSV (ordered telpunt passage sequence per `Pseudo_ReisID`) |
+| `--telpunten` | _(required)_ | Telpunten reference CSV (coordinates and type: `BRUG`, `SLUIS`, `BLOK`) |
+| `--graph` | `output/fis-enriched/graph.pickle` | Routable network graph pickle |
+| `--output-dir` | `output/ivs-validation` | Output directory for reports, GeoParquet, and GeoPackage |
+| `--reference-dir` | `reference` | Directory containing `DTV_shiptypes_database.json` |
+| `--snap-max-m` | `250.0` | Maximum snap distance (m) from a telpunt to a graph edge |
+| `--snap-tie-m` | `50.0` | Tie tolerance (m) above nearest edge distance for candidate edges |
+| `--max-gap-hours` | `48.0` | Split trip on gaps exceeding this duration when distance also exceeds `--max-gap-dist-km` |
+| `--max-gap-dist-km` | `50.0` | Minimum distance (km) across a time gap to trigger an out-of-domain trip split |
+
+### Data Cleaning and Trip Splitting
+
+Before routing, `load_and_clean_volgorde` and the trip-preparation pipeline apply deterministic cleaning steps (all counts are reported in Section 1 of the validation report):
+1. **Blank IDs:** Rows missing `Pseudo_ReisID` are dropped.
+2. **Timestamp ties (`BLOK` vs `BRUG`/`SLUIS`):** When a `BLOK` telpunt shares the exact same timestamp as a `BRUG` or `SLUIS` telpunt in the same trip, the `BLOK` row is dropped.
+3. **Consecutive duplicates:** Adjacent duplicate telpunten in a trip's sequence are collapsed.
+4. **Out-of-domain splits:** Trips that leave the inland network (e.g., sea crossings or combined time+distance gaps exceeding `--max-gap-hours` and `--max-gap-dist-km`) are split into separate sub-trips so inland routing is only evaluated on contiguous inland legs.
+
+### Output Files
+
+All outputs are written to `--output-dir`:
+
+| File | Format | Contents |
+| :--- | :--- | :--- |
+| `validation_report.md` | Markdown | Full validation summary (tables for metrics, statuses, penalties, segments, `SK_CODE`, missed telpunten, mismatch clusters) |
+| `validation_report.html` | HTML | Styled standalone report rendered from `validation_report.md` |
+| `trips.geoparquet` | GeoParquet | Per-trip modelled routes with status, observed vs. modelled distances, `km_overlap_ratio`, `waypoint_hit_rate`, and penalty breakdown |
+| `observed_routes.geoparquet` | GeoParquet | Observed waypoint-to-waypoint geometry for each trip |
+| `ivs_validation.gpkg` | GeoPackage | Summary GIS layers: `telpunten` (snapping & miss statistics per counting point) and `edges` (observed vs. modelled traffic & mismatch counts per edge) |
+
+### Interpreting the Validation Results
+
+#### Headline Metrics (Evaluated Trips)
+* **Route match-percentage (`match_rate_pct`):** Percentage of evaluated trips where all observed intermediate telpunten are visited in order (target: **95%**).
+* **Km-overlap (`mean_km_overlap_pct`):** Mean Jaccard overlap (by edge length) between the modelled route and the observed route across evaluated trips. Useful when a binary match/mismatch misses that 90% of a long route was identical.
+* **Km-weighted match (`km_match_rate_pct`):** Share of total observed kilometres belonging to `match` trips.
+* **Mean waypoint hit rate (`mean_hit_rate_pct`):** Average fraction of intermediate telpunten visited in order per evaluated trip.
+
+#### Trip Status Categories
+
+Only `match` and `mismatch` trips are included in the match-rate denominator (`evaluated` trips):
+
+| Status | Included in Match Rate? | Meaning |
+| :--- | :--- | :--- |
+| `match` | Yes | Modelled route visits all observed intermediate telpunten in order |
+| `mismatch` | Yes | Modelled route deviates and misses one or more intermediate telpunten |
+| `no_sk_code` | No | Vessel has no `SK_CODE` (non-freight / unclassified vessel) |
+| `too_few_waypoints` | No | Fewer than 3 telpunten remain after cleaning (no intermediate waypoint to test) |
+| `round_trip` | No | First and last telpunt resolve to the same location/edge |
+| `unsnapped_endpoint` | No | First or last telpunt could not be snapped within `--snap-max-m` |
+| `no_path` | No | No connected path exists in the graph between first and last telpunt |
+
+#### Diagnosing Network Issues
+The report and GIS layers are structured to pinpoint *why* mismatches occur:
+* **Penalties by source (`lock`, `bridge`, `fairway`, `sea`, `weir`, `cemt`):** Shows how many `match` and `mismatch` trips incurred soft penalties. High penalty counts on `match` or `mismatch` trips often indicate overly strict or missing structure attributes (e.g., lock chamber dimensions, bridge clearances, or CEMT class).
+* **Breakdown by segment and `SK_CODE`:** Highlights which corridors or vessel classes have low match rates.
+* **Top missed telpunten & mismatch clusters:** Lists the most frequently missed counting points and recurring `(first_waypoint, last_waypoint, first_missed_waypoint)` pairs with their median distance difference (`modelled - observed` km). Inspecting these in QGIS with `ivs_validation.gpkg` (`telpunten` + `edges` layers) and `trips.geoparquet` reveals whether a mismatch is caused by a disconnected edge, an incorrect lock/bridge penalty, or a missing link.
 

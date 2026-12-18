@@ -3,11 +3,17 @@
 # Reference files
 reference/
 
+# closed data
+reference/volgorde/
+
 # Ignore export and file storage directories
 /fis-export/
 /euris-export/
 /output/
 /files-store/
+
+
+
 
 # Temporary hackathon data staging (one-off, see issue tracker)
 /hackaton/
