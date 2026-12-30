@@ -68,7 +68,17 @@ def test_load_exceptional_structures_filters_stw_and_snaps_nearest(
                 "geometry": Point(5.7360, 51.7686),
             },
             {
-                # Non-STW structure (storm surge barrier / retaining lock) -> ignored
+                # Retaining lock (KSS) -> loaded and navigable by default
+                "Id": 38127,
+                "Name": "Hartelkering",
+                "StructureType": "KSS",
+                "FairwaySectionId": 22638175,
+                "IsrsId": 9074317,
+                "Note": None,
+                "geometry": Point(5.7359, 51.7687),
+            },
+            {
+                # Non-STW/KSS structure (storm surge barrier) -> ignored
                 "Id": 14716,
                 "Name": "Maeslantkering",
                 "StructureType": "SVK",
@@ -81,7 +91,7 @@ def test_load_exceptional_structures_filters_stw_and_snaps_nearest(
     )
 
     structures = load_exceptional_structure_dropins(tmp_path, sections)
-    assert [s["id"] for s in structures] == ["46058", "99999"]
+    assert [s["id"] for s in structures] == ["46058", "99999", "38127"]
 
     grave = structures[0]
     assert grave["name"] == "Stuw Grave"
@@ -95,6 +105,12 @@ def test_load_exceptional_structures_filters_stw_and_snaps_nearest(
     assert spatial["match_method"] == "spatial_nearest"
     assert spatial["snap_distance_m"] is not None
     assert spatial["navigable"] is False
+
+    hartel = structures[2]
+    assert hartel["name"] == "Hartelkering"
+    assert hartel["structure_type"] == "KSS"
+    assert hartel["navigable"] is True
+    assert hartel["section_id"] == "22638175"
 
 
 def test_load_exceptional_structures_respects_toml_navigable_override(

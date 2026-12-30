@@ -17,6 +17,10 @@ from fis.lock.core import _read_geo_or_parquet
 logger = logging.getLogger(__name__)
 
 _DEFAULT_EXCEPTIONAL_TYPE = "STW"
+_DEFAULT_NAVIGABLE_BY_TYPE: Dict[str, bool] = {
+    "STW": False,  # Weirs (stuwen) are non-navigable barriers by default
+    "KSS": True,  # Retaining locks (keersluizen) are normally open / navigable
+}
 _DEFAULT_MAX_SNAP_DISTANCE_M = 500.0
 
 
@@ -92,12 +96,13 @@ def load_exceptional_structure_dropins(
     sections: pd.DataFrame,
     bbox: Optional[Tuple[float, float, float, float]] = None,
 ) -> List[Dict[str, Any]]:
-    """Load exceptional structures (``STW`` by default) and snap to fairway sections.
+    """Load exceptional structures (``STW`` and ``KSS`` by default) and snap to fairway sections.
 
     Uses ``FairwaySectionId`` as primary section match and falls back to nearest
     fairway section in ``settings.PROJECTED_CRS`` when missing or absent from
-    ``sections``. Weirs (``STW``) are non-navigable by default unless overridden
-    in ``[exceptional_navigational_structures]``.
+    ``sections``. Weirs (``STW``) are non-navigable by default and retaining
+    locks (``KSS``) are navigable by default, unless overridden in
+    ``[exceptional_navigational_structures]``.
     """
     gdf = _read_geo_or_parquet(export_dir, "exceptionalnavigationalstructure")
     if gdf is None or gdf.empty:
@@ -124,7 +129,7 @@ def load_exceptional_structure_dropins(
 
         raw_type = row.get("StructureType", row.get("structure_type"))
         stype = str(override.get("type") or raw_type or "").strip()
-        if stype != _DEFAULT_EXCEPTIONAL_TYPE and esid not in overrides:
+        if stype not in _DEFAULT_NAVIGABLE_BY_TYPE and esid not in overrides:
             continue
 
         if "geometry" in override:
@@ -172,7 +177,8 @@ def load_exceptional_structure_dropins(
             sec_geom = wkt.loads(sec_row["geometry_wkt"])
         conn_pt = _snap_point_to_section(pt_4326, sec_geom)
 
-        navigable = bool(override.get("navigable", False))
+        default_navigable = _DEFAULT_NAVIGABLE_BY_TYPE.get(stype, False)
+        navigable = bool(override.get("navigable", default_navigable))
         name = override.get("name") or row.get("Name") or row.get("name")
         if isinstance(name, float) and pd.isna(name):
             name = None

@@ -367,8 +367,8 @@ ignored_section_ids = [
 ]
 
 [ivs.unlocode_nodes]
-NLRTM = "FIS_8863496"       # Rotterdam (Nieuwe Maas / Waalhaven / Eemhaven, CEMT VI_c)
-NLAMS = "FIS_8864384"       # Amsterdam (Buiten-IJ / Amsterdam-Rijnkanaal, CEMT VI_b)
+NLRTM = "FIS_8866780"       # Rotterdam (Breeddiep)
+NLAMS = "FIS_8863656"       # Amsterdam (Westhaven)
 BEANR = "FIS_35228495"      # Antwerpen (Westerschelde / Rede Antwerpen, CEMT VI_c)
 DEDUI = "EURIS_DE_J1140"    # Duisburg (Rhein / Ruhr Hafenmund, CEMT VI_b)
 NLLEY = "FIS_8865470"       # Lelystad (Markermeer / IJsselmeer approach, CEMT VI_a)

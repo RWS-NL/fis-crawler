@@ -233,18 +233,30 @@ def build_edge_structures_lookup() -> dict:
     """
     fis_ch_path = pathlib.Path("output/dropins-fis-detailed/chambers.geoparquet")
     fis_op_path = pathlib.Path("output/dropins-fis-detailed/openings.geoparquet")
+    fis_es_path = pathlib.Path(
+        "output/dropins-fis-detailed/exceptional_structures.geoparquet"
+    )
     eur_edges_path = pathlib.Path("output/dropins-euris-detailed/edges.geoparquet")
     eur_ch_path = pathlib.Path("output/dropins-euris-detailed/chambers.geoparquet")
     eur_op_path = pathlib.Path("output/dropins-euris-detailed/openings.geoparquet")
 
     # Fail fast if required detailed dropins data files are missing
-    for path in (fis_ch_path, fis_op_path, eur_edges_path, eur_ch_path, eur_op_path):
+    for path in (
+        fis_ch_path,
+        fis_op_path,
+        fis_es_path,
+        eur_edges_path,
+        eur_ch_path,
+        eur_op_path,
+    ):
         if not path.exists():
             raise FileNotFoundError(
                 f"Required detailed dropin file {path} is missing. Ensure schematize steps ran successfully."
             )
 
-    lookup = defaultdict(lambda: {"chambers": [], "openings": []})
+    lookup = defaultdict(
+        lambda: {"chambers": [], "openings": [], "exceptional_structures": []}
+    )
 
     # Load FIS chambers and openings
     for path, bucket in ((fis_ch_path, "chambers"), (fis_op_path, "openings")):
@@ -255,6 +267,13 @@ def build_edge_structures_lookup() -> dict:
             )
             if sid is not None:
                 lookup[sid][bucket].append(r.to_dict())
+
+    # Load FIS exceptional structures (e.g. non-navigable weirs)
+    df_es = pd.read_parquet(fis_es_path)
+    for _, r in df_es.iterrows():
+        sid = _resolve_fis_section_id(r.get("section_id"), str(r.get("name", "")))
+        if sid is not None:
+            lookup[sid]["exceptional_structures"].append(r.to_dict())
 
     # Load EURIS edges, chambers, and openings
     df_eur_edges = pd.read_parquet(eur_edges_path)
@@ -297,6 +316,7 @@ def build_edge_structures_lookup() -> dict:
 
 PENALTY_PHYSICAL = 1000.0
 PENALTY_SEA_ROUTE = 100000.0
+PENALTY_WEIR = 100000.0
 
 
 def _get_chamber_width(ch: dict) -> float | None:
@@ -670,6 +690,36 @@ def calc_cemt_penalties(d_edge: dict, ship_dims: dict) -> list[AnnotatedPenalty]
     return []
 
 
+def calc_weir_penalties(
+    exceptional_structures: list[dict],
+) -> list[AnnotatedPenalty]:
+    """Blocks non-navigable exceptional structures (e.g. weirs / stuwen)."""
+    penalties: list[AnnotatedPenalty] = []
+    for es in exceptional_structures:
+        if es.get("navigable") is False:
+            penalties.append(
+                AnnotatedPenalty(
+                    source="weir",
+                    violation_type="non_navigable",
+                    cost=PENALTY_WEIR,
+                    struct_id=es.get("id"),
+                    struct_name=es.get("name", "Weir"),
+                    ship_value=1.0,
+                    limit_value=0.0,
+                    description=f"Non-navigable structure ({es.get('name', 'Weir')})",
+                )
+            )
+    return penalties
+
+
+def _has_open_retaining_lock(struct_data: dict) -> bool:
+    """Return True if the section carries a normally-open retaining lock (KSS)."""
+    return any(
+        es.get("structure_type") == "KSS" and es.get("navigable") is True
+        for es in struct_data.get("exceptional_structures", [])
+    )
+
+
 def get_edge_constraints(
     d_edge: dict, struct_data: dict, ship_dims: dict
 ) -> tuple[float, list[AnnotatedPenalty], dict[str, float]]:
@@ -684,11 +734,15 @@ def get_edge_constraints(
     ship_beam = ship_dims.get("beam", 0.0)
 
     penalties: list[AnnotatedPenalty] = []
-    penalties.extend(calc_lock_penalties(struct_data.get("chambers", []), ship_dims))
+    if not _has_open_retaining_lock(struct_data):
+        penalties.extend(
+            calc_lock_penalties(struct_data.get("chambers", []), ship_dims)
+        )
     penalties.extend(calc_bridge_penalties(struct_data.get("openings", []), ship_beam))
     penalties.extend(calc_fairway_penalties(d_edge, ship_beam))
     penalties.extend(calc_sea_penalties(d_edge))
     penalties.extend(calc_cemt_penalties(d_edge, ship_dims))
+    penalties.extend(calc_weir_penalties(struct_data.get("exceptional_structures", [])))
 
     by_source = {
         "lock": 0.0,
@@ -696,6 +750,7 @@ def get_edge_constraints(
         "fairway": 0.0,
         "sea": 0.0,
         "cemt": 0.0,
+        "weir": 0.0,
     }
     for p in penalties:
         by_source[p.source] = by_source.get(p.source, 0.0) + p.cost
@@ -715,8 +770,17 @@ def check_edge_constraints_soft(d_edge: dict, struct_data: dict, ship_dims: dict
     return by_source, penalties
 
 
+MAX_VESSEL_SPEED_KMH = 15.0
+
+
 def calc_travel_time(d_edge: dict) -> float:
-    """Calculates free-flow travel time in hours from edge length and speed limit."""
+    """Calculates free-flow travel time in hours from edge length and speed limit.
+
+    Speed is capped at ``MAX_VESSEL_SPEED_KMH`` (15 km/h) so high waterway
+    speed limits intended for fast craft (e.g. 50 km/h water taxis on the
+    Nieuwe Maas or 22+ km/h sea vessels on the Waddenzee) do not distort
+    inland commercial vessel routing.
+    """
     length_km = float(d_edge["length_m"]) / 1000.0
 
     speed_km_h = 10.0
@@ -743,8 +807,9 @@ def calc_travel_time(d_edge: dict) -> float:
                     speed_km_h = val
                     break
 
-    speed_km_h = max(1.0, speed_km_h)
-    return length_km / speed_km_h
+    speed_km_h = min(MAX_VESSEL_SPEED_KMH, max(1.0, speed_km_h))
+    travel_time_h = length_km / speed_km_h
+    return travel_time_h
 
 
 def calc_lock_delay(chambers: list[dict], ship_dims: dict) -> float:
@@ -788,9 +853,14 @@ def get_edge_weight_soft(d_edge: dict, struct_data: dict, ship_dims: dict) -> fl
     Calculates Dijkstra cost: travel time + lock delays + soft constraint penalties.
     """
     travel_time = calc_travel_time(d_edge)
-    lock_delay = calc_lock_delay(struct_data.get("chambers", []), ship_dims)
+    lock_delay = (
+        0.0
+        if _has_open_retaining_lock(struct_data)
+        else calc_lock_delay(struct_data.get("chambers", []), ship_dims)
+    )
     penalty_cost, _, _ = get_edge_constraints(d_edge, struct_data, ship_dims)
-    return travel_time + lock_delay + penalty_cost
+    total_weight = travel_time + lock_delay + penalty_cost
+    return total_weight
 
 
 def route_batch_voyages_dask(

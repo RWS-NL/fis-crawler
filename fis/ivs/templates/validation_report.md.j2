@@ -1,0 +1,95 @@
+# IVS Routevalidatie (telpunt 0 → telpunt n)
+
+> **Route match-percentage:** **{{ "%.2f"|format(match_rate_pct) }}%** ({{ "{:,}".format(n_match) }} / {{ "{:,}".format(n_evaluated) }} toetsbare reizen; streefwaarde {{ "%.0f"|format(target_pct) }}%)
+> **Km-overlap (gemiddelde Jaccard-overeenkomst per reis):** **{{ "%.2f"|format(mean_km_overlap_pct) }}%** | **Km-gewogen match-percentage:** **{{ "%.2f"|format(km_match_rate_pct) }}%**
+> Gemiddeld percentage geraakte tussenliggende telpunten: **{{ "%.2f"|format(mean_hit_rate_pct) }}%**
+
+## 1. Invoer & opschoning
+
+| Parameter | Waarde |
+|---|---|
+| Reizenbestand | `{{ reizen_file }}` |
+| Volgordebestand | `{{ volgorde_file }}` |
+| Telpuntenbestand | `{{ telpunten_file }}` |
+| Netwerkgraaf | `{{ graph_file }}` |
+| Trips (GeoParquet) | `{{ trips_geoparquet_file }}` |
+| Geobserveerde routes (GeoParquet) | `{{ obs_geoparquet_file }}` |
+| Samenvattingslagen (GeoPackage) | `{{ gpkg_file }}` (`telpunten`, `edges`) |
+| Telpunten gesnapt | {{ n_telpunten_snapped }} / {{ n_telpunten_total }} |
+| Volgorde-rijen totaal | {{ "{:,}".format(volgorde_stats.total_volgorde_rows) }} |
+| Rijen zonder `Pseudo_ReisID` | {{ "{:,}".format(volgorde_stats.blank_id_rows) }} |
+| `BLOK`-telpunten verwijderd bij gelijke tijdstempel met `BRUG`/`SLUIS` | {{ "{:,}".format(volgorde_stats.blok_ties_dropped) }} |
+| Opeenvolgende dubbele telpunten samengevoegd | {{ "{:,}".format(volgorde_stats.consecutive_dups_dropped) }} |
+| Reizen opgesplitst bij out-of-domain sprong (zee of > {{ "%.0f"|format(volgorde_stats.max_gap_hours) }}u & > {{ "%.0f"|format(volgorde_stats.max_gap_dist_km) }} km) | {{ "{:,}".format(volgorde_stats.trips_split) }} (zee: {{ "{:,}".format(volgorde_stats.sea_splits) }}, tijd+afstand: {{ "{:,}".format(volgorde_stats.gap_dist_splits) }}) |
+
+## 2. Overzicht per statuscategorie
+
+| Status | Aantal reizen | Aandeel totaal | In match-percentage |
+|---|---:|---:|---|
+| `match` | {{ "{:,}".format(status_counts.get("match", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("match", 0) / n_total if n_total else 0) }}% | Ja |
+| `mismatch` | {{ "{:,}".format(status_counts.get("mismatch", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("mismatch", 0) / n_total if n_total else 0) }}% | Ja |
+| `no_sk_code` | {{ "{:,}".format(status_counts.get("no_sk_code", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("no_sk_code", 0) / n_total if n_total else 0) }}% | Nee (geen vrachtschip) |
+| `too_few_waypoints` | {{ "{:,}".format(status_counts.get("too_few_waypoints", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("too_few_waypoints", 0) / n_total if n_total else 0) }}% | Nee (< 3 telpunten) |
+| `round_trip` | {{ "{:,}".format(status_counts.get("round_trip", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("round_trip", 0) / n_total if n_total else 0) }}% | Nee (rondreis) |
+| `unsnapped_endpoint` | {{ "{:,}".format(status_counts.get("unsnapped_endpoint", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("unsnapped_endpoint", 0) / n_total if n_total else 0) }}% | Nee |
+| `no_path` | {{ "{:,}".format(status_counts.get("no_path", 0)) }} | {{ "%.1f"|format(100.0 * status_counts.get("no_path", 0) / n_total if n_total else 0) }}% | Nee |
+| **Totaal** | **{{ "{:,}".format(n_total) }}** | **100.0%** | |
+
+## 3. Afstand & penalties (toetsbare reizen)
+
+| Metriek | Waarde |
+|---|---|
+| Reizen met zowel geobserveerde als gemodelleerde afstand | {{ "{:,}".format(distance_summary.n_with_both) }} |
+| Mediaan geobserveerde afstand | {{ "%.2f"|format(distance_summary.median_obs_km) }} km |
+| Mediaan gemodelleerde afstand | {{ "%.2f"|format(distance_summary.median_mod_km) }} km |
+| Mediaan verschil (gemodelleerd − geobserveerd) | {{ "%.2f"|format(distance_summary.median_diff_km) }} km |
+| Gemiddeld absoluut verschil | {{ "%.2f"|format(distance_summary.mean_abs_diff_km) }} km |
+| Reizen met penalty (> 0) | {{ "{:,}".format(penalty_summary.n_penalized_trips) }} (match: {{ "{:,}".format(penalty_summary.n_penalized_match) }}, mismatch: {{ "{:,}".format(penalty_summary.n_penalized_mismatch) }}) |
+
+Penalties per bron (aantal toetsbare reizen met penalty > 0):
+- Sluis (`lock`): {{ "{:,}".format(penalty_summary.by_source.lock) }}
+- Brug (`bridge`): {{ "{:,}".format(penalty_summary.by_source.bridge) }}
+- Vaarweg (`fairway`): {{ "{:,}".format(penalty_summary.by_source.fairway) }}
+- Zee (`sea`): {{ "{:,}".format(penalty_summary.by_source.sea) }}
+- Stuw / niet-bevaarbaar (`weir`): {{ "{:,}".format(penalty_summary.by_source.weir) }}
+- CEMT (`cemt`): {{ "{:,}".format(penalty_summary.by_source.cemt) }}
+
+{% if segment_rows %}
+## 4. Route match-percentage per segment
+
+| Segment | Toetsbaar | Match | Mismatch | Match-percentage | Gem. km-overlap |
+|---|---:|---:|---:|---:|---:|
+{% for row in segment_rows -%}
+| {{ row.segment }} | {{ "{:,}".format(row.evaluated) }} | {{ "{:,}".format(row.match) }} | {{ "{:,}".format(row.mismatch) }} | {{ "%.1f"|format(row.match_rate_pct) }}% | {{ "%.1f"|format(row.mean_km_overlap_pct) }}% |
+{% endfor %}
+{% endif %}
+
+{% if sk_rows %}
+## 5. Route match-percentage per scheepsklasse (top {{ sk_rows|length }})
+
+| SK_CODE | Toetsbaar | Match | Mismatch | Match-percentage |
+|---|---:|---:|---:|---:|
+{% for row in sk_rows -%}
+| `{{ row.sk_code }}` | {{ "{:,}".format(row.evaluated) }} | {{ "{:,}".format(row.match) }} | {{ "{:,}".format(row.mismatch) }} | {{ "%.1f"|format(row.match_rate_pct) }}% |
+{% endfor %}
+{% endif %}
+
+{% if top_missed_telpunten %}
+## 6. Meest gemiste telpunten (top {{ top_missed_telpunten|length }})
+
+| Telpunt | Naam | Type | Geobserveerd | Gemist | Eerste gemist | Miss-rate |
+|---|---|---|---:|---:|---:|---:|
+{% for row in top_missed_telpunten -%}
+| `{{ row.telpunt }}` | {{ row.naam }} | {{ row.type }} | {{ "{:,}".format(row.observed_trips) }} | {{ "{:,}".format(row.missed_count) }} | {{ "{:,}".format(row.first_missed_count) }} | {{ "%.1f"|format(row.miss_rate_pct) }}% |
+{% endfor %}
+{% endif %}
+
+{% if top_mismatch_clusters %}
+## 7. Grootste mismatch-clusters (top {{ top_mismatch_clusters|length }})
+
+| Begin | Eind | Eerste gemiste waypoint | Reizen | Meest voorkomende SK_CODE | Mediaan afstandsverschil (km) |
+|---|---|---|---:|---|---:|
+{% for row in top_mismatch_clusters -%}
+| `{{ row.first_waypoint }}` | `{{ row.last_waypoint }}` | `{{ row.first_missed_waypoint }}` | {{ "{:,}".format(row.trips) }} | `{{ row.top_sk }}` | {{ "%.2f"|format(row.median_diff_km) }} |
+{% endfor %}
+{% endif %}
